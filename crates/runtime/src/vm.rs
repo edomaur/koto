@@ -18,6 +18,10 @@ use std::{
     fmt,
     hash::BuildHasherDefault,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -41,6 +45,8 @@ struct VmContext {
     loader: KCell<ModuleLoader>,
     // The cached export maps of imported modules
     module_cache: KCell<ModuleCache>,
+    // The deadline of the current run
+    run_deadline: KCell<RunDeadline>,
 }
 
 impl Default for VmContext {
@@ -83,6 +89,42 @@ impl VmContext {
             core_lib,
             loader: ModuleLoader::default().into(),
             module_cache: ModuleCache::default().into(),
+            run_deadline: RunDeadline::default().into(),
+        }
+    }
+
+    fn has_limits(&self) -> bool {
+        self.settings.execution_limit.is_some() || self.settings.interrupt.is_some()
+    }
+
+    // Returns an error if execution has to stop
+    //
+    // The interrupt flag is checked each time, and the clock once in every `FLAG_CHECKS_PER_CLOCK_READ`.
+    #[cold]
+    fn check_limits(
+        &self,
+        countdown: &mut LimitCountdown,
+        deadline: Option<Instant>,
+    ) -> Option<ErrorKind> {
+        countdown.steps = STEPS_PER_FLAG_CHECK - 1;
+
+        if let Some(interrupt) = &self.settings.interrupt
+            && interrupt.load(Ordering::Relaxed)
+        {
+            return Some(ErrorKind::Interrupted);
+        }
+
+        if countdown.flag_checks > 0 {
+            countdown.flag_checks -= 1;
+            return None;
+        }
+        countdown.flag_checks = FLAG_CHECKS_PER_CLOCK_READ - 1;
+
+        match (deadline, self.settings.execution_limit) {
+            (Some(deadline), Some(limit)) if Instant::now() >= deadline => {
+                Some(ErrorKind::Timeout(limit))
+            }
+            _ => None,
         }
     }
 }
@@ -105,14 +147,27 @@ pub struct KotoVmSettings {
     /// If the limit is reached without execution ending,
     /// then a [Timeout](ErrorKind::Timeout) error will be returned.
     ///
-    /// The VM will check against the execution deadline periodically, with an interval of roughly
-    /// one tenth of the overall limit's duration.
+    /// The limit applies to a run as a whole, including any functions that are called by native code
+    /// while it's running. See [KotoVm::execution_scope] for extending it beyond a single run.
     ///
-    /// The check is performed between VM instructions, so external functions will still be able to
-    /// block execution.
+    /// The deadline is checked regularly between VM instructions, and between the steps of iterators
+    /// that are consumed by native code. A single call to an external function that does neither will
+    /// still be able to block execution.
+    ///
+    /// The error can't be caught by a script.
     ///
     /// Default: `None`
     pub execution_limit: Option<Duration>,
+
+    /// An optional flag that stops execution when it's set to `true`, e.g. from another thread
+    ///
+    /// Execution ends with an [Interrupted](ErrorKind::Interrupted) error, which can't be caught by a
+    /// script. The flag is checked in the same places as the execution limit.
+    ///
+    /// The runtime never resets the flag, and nothing can be executed until the host does.
+    ///
+    /// Default: `None`
+    pub interrupt: Option<Arc<AtomicBool>>,
 
     /// An optional callback that is called whenever a module is imported by the runtime
     ///
@@ -146,6 +201,7 @@ impl Default for KotoVmSettings {
         Self {
             run_import_tests: true,
             execution_limit: None,
+            interrupt: None,
             module_imported_callback: None,
             stdin: make_ptr!(UnavailableStdin::default()),
             stdout: make_ptr!(UnavailableStdout::default()),
@@ -307,6 +363,18 @@ impl KotoVm {
         // Reset the register stack back to where it was at the start of the run
         self.truncate_registers(frame_base);
         result
+    }
+
+    /// Opens a scope in which everything that's executed shares a single deadline
+    ///
+    /// The deadline is set by [execution_limit](KotoVmSettings::execution_limit) when the outermost
+    /// scope is opened. Running a chunk or calling a function opens a scope of its own, so a host only
+    /// needs this when several calls belong together, e.g. when running a script and then consuming the
+    /// iterator that it returned.
+    ///
+    /// The deadline is shared by all VMs that were spawned from the same runtime.
+    pub fn execution_scope(&self) -> ExecutionScope {
+        ExecutionScope::new(self.context.clone())
     }
 
     /// Continues execution in a suspended VM
@@ -642,6 +710,18 @@ impl KotoVm {
 
     /// Makes a KIterator that iterates over the provided value's contents
     pub fn make_iterator(&mut self, value: KValue) -> Result<KIterator> {
+        let iter = self.make_unlimited_iterator(value)?;
+        if !self.context.has_limits() || iter.is_limited() {
+            return Ok(iter);
+        }
+        Ok(KIterator::new(LimitedIterator {
+            iter,
+            context: self.context.clone(),
+            countdown: LimitCountdown::nested(),
+        }))
+    }
+
+    fn make_unlimited_iterator(&mut self, value: KValue) -> Result<KIterator> {
         use KValue::*;
 
         match value {
@@ -652,7 +732,7 @@ impl KotoVm {
                 // If the value implements @iterator,
                 // first evaluate @iterator and then make an iterator from the result
                 let iterator_call_result = self.run_unary_op(UnaryOp::Iterator, value)?;
-                self.make_iterator(iterator_call_result)
+                self.make_unlimited_iterator(iterator_call_result)
             }
             Iterator(i) => Ok(i),
             Range(r) => KIterator::with_range(r),
@@ -752,11 +832,11 @@ impl KotoVm {
     }
 
     fn execute_instructions(&mut self) -> Result<KValue> {
-        let mut timeout = self
-            .context
-            .settings
-            .execution_limit
-            .map(ExecutionTimeout::new);
+        let scope = self.context.has_limits().then(|| self.execution_scope());
+        let mut countdown = match &scope {
+            Some(scope) if scope.is_nested => LimitCountdown::nested(),
+            _ => LimitCountdown::default(),
+        };
 
         self.instruction_ip = self.ip();
 
@@ -765,15 +845,13 @@ impl KotoVm {
         self.execution_state = ExecutionState::Active;
 
         while let Some(instruction) = self.reader.next() {
-            if let Some(timeout) = timeout.as_mut()
-                && timeout.check_for_timeout()
+            if let Some(scope) = &scope
+                && countdown.step()
+                && let Some(error) = scope.context.check_limits(&mut countdown, scope.deadline)
             {
                 self.execution_state = ExecutionState::Inactive;
                 return self
-                    .pop_call_stack_on_error(
-                        ErrorKind::Timeout(timeout.execution_limit).into(),
-                        false,
-                    )
+                    .pop_call_stack_on_error(error.into(), false)
                     .map(|_| KValue::Null);
             }
 
@@ -787,7 +865,9 @@ impl KotoVm {
                     self.execution_state = ExecutionState::Suspended;
                     return Ok(value);
                 }
-                Err(error) => match self.pop_call_stack_on_error(error.clone(), true) {
+                Err(error) => match self
+                    .pop_call_stack_on_error(error.clone(), !error.is_execution_stopped())
+                {
                     Ok((recover_register, ip)) => {
                         let catch_value = match error.error {
                             ErrorKind::KotoError { thrown_value, .. } => thrown_value,
@@ -1344,6 +1424,9 @@ impl KotoVm {
                                 // indicate that iteration should continue.
                                 Some(Null)
                             }
+                        }
+                        Some(KIteratorOutput::Error(error)) if error.is_execution_stopped() => {
+                            return Err(error);
                         }
                         Some(KIteratorOutput::Error(error)) => {
                             return runtime_error!(error.to_string());
@@ -4043,74 +4126,149 @@ struct CallInfo {
     packed_arg_count: u8,
 }
 
-struct ExecutionTimeout {
-    // The instant at which the deadline was last checked
-    last_check: Instant,
-    // The time at which a timeout will be reached
-    deadline: Instant,
-    // The target number of seconds to wait between deadline checks
-    interval_seconds: f64,
-    // The number of instructions that should elapse before the next check
-    interval_instructions: usize,
-    // The number of instructions that have elapsed since the last check
-    instructions_since_last_check: usize,
-    // The maximum amount of time that execution is allowed to take
-    execution_limit: Duration,
+// The number of steps (instructions, or iterator outputs) between two checks of the interrupt flag
+const STEPS_PER_FLAG_CHECK: u32 = 16;
+// The number of flag checks between two looks at the clock, which are more expensive
+const FLAG_CHECKS_PER_CLOCK_READ: u32 = 8;
+
+// Counts down to the next check of the execution limits, starting with a check at the first step
+#[derive(Default)]
+struct LimitCountdown {
+    steps: u32,
+    flag_checks: u32,
 }
 
-impl ExecutionTimeout {
-    fn new(execution_limit: Duration) -> Self {
-        let now = Instant::now();
-        let interval_seconds = (execution_limit / 10).as_secs_f64();
-
-        // A rough baseline instruction count that gets adjusted per interval based on the actual
-        // execution duration.
-        let first_interval_instruction_count = if cfg!(debug_assertions) {
-            10_000_000.0
-        } else {
-            100_000_000.0
-        } * interval_seconds;
-
+impl LimitCountdown {
+    // Leaves the clock for later, so that iterators and callbacks don't have to pay for reading it
+    //
+    // If either is short then what matters is the loop around it. That's in a VM, or in native code
+    // that keeps on taking outputs from the same iterator, and either will reach its own clock check.
+    fn nested() -> Self {
         Self {
-            last_check: now,
-            deadline: now + execution_limit,
-            interval_seconds,
-            interval_instructions: first_interval_instruction_count as usize,
-            instructions_since_last_check: 0,
-            execution_limit,
+            steps: 0,
+            flag_checks: FLAG_CHECKS_PER_CLOCK_READ - 1,
         }
     }
 
-    // Returns true if the deadline has been reached, and false otherwise
-    //
-    // This should only be called once per instruction.
-    fn check_for_timeout(&mut self) -> bool {
-        if self.instructions_since_last_check < self.interval_instructions {
-            self.instructions_since_last_check += 1;
-            false
+    // Returns true if the limits should be checked at this step
+    #[inline(always)]
+    fn step(&mut self) -> bool {
+        if self.steps == 0 {
+            true
         } else {
-            let now = Instant::now();
-            if now >= self.deadline {
-                true
-            } else {
-                // If the deadline is near then use the remaining time as the next interval's
-                // duration.
-                let remaining = (self.deadline - now).as_secs_f64();
-                let next_interval_duration = self.interval_seconds.min(remaining);
-
-                // Adjust the interval based on how much time elapsed in the previous interval
-                // compared to the next interval's target duration.
-                let elapsed = (now - self.last_check).as_secs_f64();
-                let interval_adjustment = next_interval_duration / elapsed;
-                self.interval_instructions =
-                    (self.interval_instructions as f64 * interval_adjustment) as usize;
-
-                self.instructions_since_last_check = 0;
-                self.last_check = now;
-
-                false
-            }
+            self.steps -= 1;
+            false
         }
+    }
+}
+
+// The deadline of the current run, shared by all VMs in the runtime
+#[derive(Default)]
+struct RunDeadline {
+    // The number of execution scopes that are currently open
+    open_scopes: usize,
+    // Set when the outermost scope is opened, and cleared when it's closed
+    deadline: Option<Instant>,
+}
+
+/// Keeps a single deadline in force for everything that's executed while the scope is open
+///
+/// See [KotoVm::execution_scope].
+#[must_use]
+pub struct ExecutionScope {
+    context: Ptr<VmContext>,
+    deadline: Option<Instant>,
+    // True if the scope was opened while another one was open
+    is_nested: bool,
+}
+
+impl ExecutionScope {
+    fn new(context: Ptr<VmContext>) -> Self {
+        let (deadline, is_nested) = {
+            let mut run = context.run_deadline.borrow_mut();
+            let is_nested = run.open_scopes > 0;
+            if !is_nested {
+                run.deadline = context
+                    .settings
+                    .execution_limit
+                    // A limit that's too large to be represented is no limit
+                    .and_then(|limit| Instant::now().checked_add(limit));
+            }
+            run.open_scopes += 1;
+            (run.deadline, is_nested)
+        };
+        Self {
+            context,
+            deadline,
+            is_nested,
+        }
+    }
+}
+
+impl Drop for ExecutionScope {
+    fn drop(&mut self) {
+        let mut run = self.context.run_deadline.borrow_mut();
+        run.open_scopes -= 1;
+        if run.open_scopes == 0 {
+            run.deadline = None;
+        }
+    }
+}
+
+// Wraps the iterators that are given to native code by `make_iterator`
+//
+// A native function that consumes an iterator is a single instruction for the VM, so without a check
+// here `(0..).count()` would never be stopped.
+struct LimitedIterator {
+    iter: KIterator,
+    context: Ptr<VmContext>,
+    countdown: LimitCountdown,
+}
+
+impl LimitedIterator {
+    fn check(&mut self) -> Option<KIteratorOutput> {
+        if !self.countdown.step() {
+            return None;
+        }
+
+        let deadline = self.context.run_deadline.borrow().deadline;
+        self.context
+            .check_limits(&mut self.countdown, deadline)
+            .map(|error| KIteratorOutput::Error(error.into()))
+    }
+}
+
+impl Iterator for LimitedIterator {
+    type Item = KIteratorOutput;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.check().or_else(|| self.iter.next())
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.iter.size_hint()
+    }
+}
+
+impl KotoIterator for LimitedIterator {
+    fn make_copy(&self) -> Result<KIterator> {
+        Ok(KIterator::new(Self {
+            iter: self.iter.make_copy()?,
+            context: self.context.clone(),
+            countdown: LimitCountdown::nested(),
+        }))
+    }
+
+    fn is_bidirectional(&self) -> bool {
+        self.iter.is_bidirectional()
+    }
+
+    fn next_back(&mut self) -> Option<KIteratorOutput> {
+        self.check().or_else(|| self.iter.next_back())
+    }
+
+    fn is_limited(&self) -> bool {
+        true
     }
 }
 

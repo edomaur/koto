@@ -26,6 +26,8 @@ pub enum ErrorKind {
     },
     #[error("execution timed out (the limit of {} seconds was reached)", .0.as_secs_f64())]
     Timeout(Duration),
+    #[error("execution interrupted")]
+    Interrupted,
 
     #[error("iterator output too large to collect into {collection}")]
     IteratorOutOfMemory { collection: &'static str },
@@ -151,6 +153,13 @@ impl Error {
             ErrorKind::CompileError(error) => error.is_indentation_error(),
             _ => false,
         }
+    }
+
+    /// Returns true if the host stopped execution, via either the execution limit or an interrupt
+    ///
+    /// These errors can't be caught by a script.
+    pub fn is_execution_stopped(&self) -> bool {
+        matches!(self.error, ErrorKind::Timeout(_) | ErrorKind::Interrupted)
     }
 
     /// Returns true if the error kind is [`ErrorKind::Unimplemented`]

@@ -21,6 +21,12 @@ pub trait KotoIterator: Iterator<Item = KIteratorOutput> + KotoSend + KotoSync {
     fn next_back(&mut self) -> Option<KIteratorOutput> {
         None
     }
+
+    /// Returns true if the iterator already checks the runtime's execution limits
+    #[doc(hidden)]
+    fn is_limited(&self) -> bool {
+        false
+    }
 }
 
 /// The output type for iterators in Koto
@@ -163,6 +169,11 @@ impl KIterator {
     /// See [KotoIterator::next_back]
     pub fn next_back(&mut self) -> Option<KIteratorOutput> {
         self.0.borrow_mut().next_back()
+    }
+
+    // See [KotoIterator::is_limited]
+    pub(crate) fn is_limited(&self) -> bool {
+        self.0.borrow().is_limited()
     }
 
     /// Mutably borrows the underlying iterator, allowing repeated iterations with a single borrow

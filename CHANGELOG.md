@@ -86,6 +86,8 @@ The Koto project adheres to
 - `UnavailableStdin`, `UnavailableStdout` and `UnavailableStderr` have been added to represent unavailable io streams
 - `KotoSettings::inherit_args` and `KotoSettings::inherit_io` have been added to use the args / io of the current process
 - `koto_parser::Ast` now exposes top-level assigned IDs and accessed non-locals.
+- `KotoVmSettings::interrupt` and `KotoSettings::with_interrupt` have been added to allow a script to be stopped by setting a flag, e.g. from another thread.
+- `KotoVm::execution_scope` has been added to allow several calls to share a single execution limit.
 
 #### Core Library
 
@@ -178,6 +180,14 @@ The Koto project adheres to
 #### Formatting
 
 - Wildcard imports are now preserved during formatting.
+
+#### API
+
+- The execution limit now applies to a run as a whole.
+  - Native functions that consume an iterator, like `iterator.count`, are now stopped when the limit is reached.
+  - Functions that are called by native code no longer start a new limit.
+  - Scripts that spend their time in slow external functions are now checked regularly.
+  - Timeout errors can no longer be caught by a script.
 
 ## [0.16.0] 2025.07.23
 
