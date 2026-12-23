@@ -17,8 +17,8 @@ pub fn make_module() -> KMap {
 
         match ctx.instance_and_args(KValue::is_iterable, expected_error)? {
             (KValue::Iterator(iterator), [KValue::Number(n)]) if *n >= 0.0 => {
-                let mut iterator = iterator.clone();
                 let mut remaining = usize::from(n);
+                let mut iterator = ctx.vm.make_iterator(iterator.clone().into())?;
 
                 while remaining > 0 {
                     match iterator.next() {

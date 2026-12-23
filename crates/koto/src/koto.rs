@@ -1,7 +1,12 @@
 use crate::{Error, Ptr, Result, prelude::*};
 use koto_bytecode::CompilerSettings;
-use koto_runtime::{ModuleImportedCallback, SystemStderr, SystemStdin, SystemStdout};
-use std::time::Duration;
+use koto_runtime::{
+    ExecutionScope, ModuleImportedCallback, SystemStderr, SystemStdin, SystemStdout,
+};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 
 /// The main interface for the Koto language.
 ///
@@ -178,6 +183,13 @@ impl Koto {
         self.runtime.value_to_string(&value).map_err(From::from)
     }
 
+    /// Opens a scope in which everything that's executed shares a single deadline
+    ///
+    /// See [KotoVm::execution_scope].
+    pub fn execution_scope(&self) -> ExecutionScope {
+        self.runtime.execution_scope()
+    }
+
     /// Clears the loader's cached modules
     ///
     /// This is useful when a script's dependencies may have changed and need to be recompiled.
@@ -239,6 +251,20 @@ impl KotoSettings {
         Self {
             vm_settings: KotoVmSettings {
                 execution_limit: Some(limit),
+                ..self.vm_settings
+            },
+            ..self
+        }
+    }
+
+    /// Helper for conveniently providing a flag that stops execution when it's set
+    ///
+    /// See [KotoVmSettings::interrupt].
+    #[must_use]
+    pub fn with_interrupt(self, interrupt: Arc<AtomicBool>) -> Self {
+        Self {
+            vm_settings: KotoVmSettings {
+                interrupt: Some(interrupt),
                 ..self.vm_settings
             },
             ..self
