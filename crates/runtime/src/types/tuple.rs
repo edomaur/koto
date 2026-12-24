@@ -53,7 +53,7 @@ impl KTuple {
 
     /// Returns true if the tuple contains only immutable values
     pub fn is_hashable(&self) -> bool {
-        self.iter().all(KValue::is_hashable)
+        KValue::Tuple(self.clone()).is_hashable()
     }
 
     /// Removes and returns the first value in the tuple

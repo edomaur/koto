@@ -172,6 +172,13 @@ The Koto project adheres to
 - Making subtubles of subtuples when using a non-zero start index now works as expected.
   - e.g. `(1, 2, 3)[1..][1..]` would previously panic.
 - A number's precision in a formatted string is now limited to 65535, larger values would previously panic.
+- Comparing nested values has been improved:
+  - Values that were nested around 90 levels deep would previously cause a panic.
+  - The execution limit and interrupts are now checked.
+  - A list or map can now be modified by an overridden `@==` while it's being compared, which would previously panic.
+- Tuples that contain more than 100000 values, or that are nested more than 64 levels deep, can no longer be used as map keys. A small tuple that contains the same tuples many times over could previously take forever to hash.
+- Overridden arithmetic operators and `@next` no longer use up the frame's registers. An overridden operator would previously fail when it was used in a loop more than around 60 times.
+- Functions with around 250 local variables now either run or cause an error, they could previously cause a panic.
 - Freeing deeply nested values no longer overflows the stack, e.g. after `x = [x]` in a loop.
 - The execution limit and interrupts are now also checked while a value is being displayed or deep-copied. A small value that contains the same containers many times over could previously take forever.
 

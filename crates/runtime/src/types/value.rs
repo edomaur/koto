@@ -121,14 +121,62 @@ impl KValue {
 
     /// Returns true if the value is hashable
     ///
-    /// Only hashable values are acceptable as map keys.
+    /// Only hashable values are acceptable as map keys. A tuple is hashable if its values are, and if it's
+    /// not too large.
     pub fn is_hashable(&self) -> bool {
-        use KValue::*;
+        self.check_hashable().unwrap_or(false)
+    }
+
+    // Returns an error if the value is too large to be hashed
+    //
+    // Keys get hashed and compared in places where nothing can stop it, or return an error. A tuple can
+    // hold the same tuple several times, so a small one can take forever to visit.
+    #[inline]
+    pub(crate) fn check_hashable(&self) -> Result<bool> {
         match self {
-            Null | Bool(_) | Number(_) | Range(_) | Str(_) => true,
-            Tuple(t) => t.is_hashable(),
-            _ => false,
+            KValue::Tuple(_) => self.check_hashable_tuple(),
+            KValue::Null
+            | KValue::Bool(_)
+            | KValue::Number(_)
+            | KValue::Range(_)
+            | KValue::Str(_) => Ok(true),
+            _ => Ok(false),
         }
+    }
+
+    fn check_hashable_tuple(&self) -> Result<bool> {
+        const MAX_DEPTH: usize = 64;
+        const MAX_VALUES: usize = 100_000;
+
+        fn check(value: &KValue, depth: usize, remaining: &mut usize) -> Result<bool> {
+            use KValue::*;
+
+            match value {
+                Null | Bool(_) | Number(_) | Range(_) | Str(_) => Ok(true),
+                Tuple(t) => {
+                    if depth == MAX_DEPTH {
+                        return runtime_error!(
+                            "the tuple is nested too deeply to be hashed (the maximum is {MAX_DEPTH} levels)"
+                        );
+                    }
+                    if t.len() > *remaining {
+                        return runtime_error!(
+                            "the tuple is too large to be hashed (the maximum is {MAX_VALUES} values)"
+                        );
+                    }
+                    *remaining -= t.len();
+                    for value in t.iter() {
+                        if !check(value, depth + 1, remaining)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+                _ => Ok(false),
+            }
+        }
+
+        check(self, 0, &mut { MAX_VALUES })
     }
 
     /// Returns true if the value supports `[]` indexing operations

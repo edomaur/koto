@@ -383,7 +383,7 @@ impl KotoVm {
     /// Runs the provided [Chunk], returning the resulting [KValue]
     pub fn run(&mut self, chunk: Ptr<Chunk>) -> Result<KValue> {
         // Set up an execution frame to run the chunk in
-        let frame_base = self.next_register();
+        let frame_base = self.new_frame_base()?;
         self.registers.push(KValue::Null); // Instance register
         self.push_frame(
             chunk,
@@ -506,7 +506,7 @@ impl KotoVm {
             return unexpected_type("Function", &function);
         }
 
-        let result_register = self.next_register();
+        let result_register = self.free_registers(1)?;
         self.registers.push(KValue::Null); // Result register
 
         let args = match (&args, &function) {
@@ -525,7 +525,7 @@ impl KotoVm {
             _ => args,
         };
 
-        let frame_base = self.next_register();
+        let frame_base = self.new_frame_base()?;
         self.registers.push(instance.unwrap_or_default()); // Frame base
 
         let arg_count = match args {
@@ -592,7 +592,7 @@ impl KotoVm {
 
         let old_frame_count = self.call_stack.len();
 
-        let result_register = self.next_register();
+        let result_register = self.free_registers(2)?;
         let value_register = result_register + 1;
 
         self.registers.push(KValue::Null); // `result_register`
@@ -629,7 +629,7 @@ impl KotoVm {
     pub fn run_binary_op(&mut self, op: BinaryOp, lhs: KValue, rhs: KValue) -> Result<KValue> {
         let old_frame_count = self.call_stack.len();
 
-        let result_register = self.next_register();
+        let result_register = self.free_registers(3)?;
         let lhs_register = result_register + 1;
         let rhs_register = result_register + 2;
 
@@ -706,7 +706,7 @@ impl KotoVm {
     ) -> Result<KValue> {
         let old_frame_count = self.call_stack.len();
 
-        let result_register = self.next_register();
+        let result_register = self.free_registers(3)?;
         let container_register = result_register + 1;
         let read_arg_register = result_register + 2;
 
@@ -740,7 +740,7 @@ impl KotoVm {
     ) -> Result<KValue> {
         let old_frame_count = self.call_stack.len();
 
-        let result_register = self.next_register();
+        let result_register = self.free_registers(4)?;
         let container_register = result_register + 1;
         let write_arg_register = result_register + 2;
         let write_value_register = result_register + 3;
@@ -2242,35 +2242,15 @@ impl KotoVm {
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
             (Range(a), Range(b)) => a == b,
-            (List(a), List(b)) => {
-                let a = a.clone();
-                let b = b.clone();
-                let data_a = a.data();
-                let data_b = b.data();
-                self.compare_value_ranges(&data_a, &data_b)?
-            }
-            (Tuple(a), Tuple(b)) => {
-                let a = a.clone();
-                let b = b.clone();
-                self.compare_value_ranges(&a, &b)?
-            }
             (Map(m), _) if m.contains_meta_key(&Equal.into()) => {
                 call_metamap_binary_op!(self, Equal, m, lhs_value, rhs_value, result);
             }
-            (Map(map), _) => {
-                if let Map(rhs_map) = rhs_value {
-                    let a = map.clone();
-                    let b = rhs_map.clone();
-                    self.compare_value_maps(a, b)?
-                } else {
-                    false
-                }
-            }
             (Object(o), _) => o.try_borrow()?.equal(rhs_value)?,
-            (Function(a), Function(b)) => {
-                let a = a.clone();
-                let b = b.clone();
-                self.compare_functions(a, b)?
+            (List(_), List(_))
+            | (Tuple(_), Tuple(_))
+            | (Map(_), Map(_))
+            | (Function(_), Function(_)) => {
+                self.values_are_equal(lhs_value.clone(), rhs_value.clone())?
             }
             _ => false,
         };
@@ -2294,18 +2274,6 @@ impl KotoVm {
             (Bool(a), Bool(b)) => a != b,
             (Str(a), Str(b)) => a != b,
             (Range(a), Range(b)) => a != b,
-            (List(a), List(b)) => {
-                let a = a.clone();
-                let b = b.clone();
-                let data_a = a.data();
-                let data_b = b.data();
-                !self.compare_value_ranges(&data_a, &data_b)?
-            }
-            (Tuple(a), Tuple(b)) => {
-                let a = a.clone();
-                let b = b.clone();
-                !self.compare_value_ranges(&a, &b)?
-            }
             (Map(m), _) if m.contains_meta_key(&NotEqual.into()) => {
                 call_metamap_binary_op!(self, NotEqual, m, lhs_value, rhs_value, result);
             }
@@ -2315,20 +2283,12 @@ impl KotoVm {
                     self.run_overridden_comparison_op(lhs_value.clone(), rhs_value.clone(), op)?;
                 !equal
             }
-            (Map(map), _) => {
-                if let Map(rhs_map) = rhs_value {
-                    let a = map.clone();
-                    let b = rhs_map.clone();
-                    !self.compare_value_maps(a, b)?
-                } else {
-                    true
-                }
-            }
             (Object(o), _) => o.try_borrow()?.not_equal(rhs_value)?,
-            (Function(a), Function(b)) => {
-                let a = a.clone();
-                let b = b.clone();
-                !self.compare_functions(a, b)?
+            (List(_), List(_))
+            | (Tuple(_), Tuple(_))
+            | (Map(_), Map(_))
+            | (Function(_), Function(_)) => {
+                !self.values_are_equal(lhs_value.clone(), rhs_value.clone())?
             }
             _ => true,
         };
@@ -2337,68 +2297,122 @@ impl KotoVm {
         Ok(())
     }
 
-    fn compare_functions(&mut self, a: KFunction, b: KFunction) -> Result<bool> {
-        if a.chunk == b.chunk && a.ip == b.ip {
-            match (a.captures(), b.captures()) {
-                (None, None) => Ok(true),
-                (Some(captures_a), Some(captures_b)) => {
-                    let captures_a = captures_a.clone();
-                    let captures_b = captures_b.clone();
-                    let data_a = captures_a.data();
-                    let data_b = captures_b.data();
-                    self.compare_value_ranges(&data_a, &data_b)
-                }
-                _ => Ok(false),
-            }
-        } else {
-            Ok(false)
+    // Compares containers, without calling an overridden `@==` for the values themselves
+    fn values_are_equal(&mut self, a: KValue, b: KValue) -> Result<bool> {
+        let mut limits = RecursionLimits::new(Some(self.context.clone()));
+        self.compare_contents(&a, &b, &mut limits)
+    }
+
+    // Compares two values that are contained in others
+    fn compare_nested(
+        &mut self,
+        a: &KValue,
+        b: &KValue,
+        limits: &mut RecursionLimits,
+    ) -> Result<bool> {
+        limits.check()?;
+
+        let has_overridden_op = match a {
+            KValue::Map(m) => m.contains_meta_key(&BinaryOp::Equal.into()),
+            KValue::Object(_) => true,
+            _ => false,
+        };
+        if !has_overridden_op {
+            return self.compare_contents(a, b, limits);
+        }
+
+        match self.run_binary_op(BinaryOp::Equal, a.clone(), b.clone())? {
+            KValue::Bool(result) => Ok(result),
+            other => runtime_error!(
+                "Expected Bool from equality comparison, found '{}'",
+                other.type_as_string()
+            ),
         }
     }
 
-    // Called from run_equal / run_not_equal to compare the contents of lists and tuples
-    fn compare_value_ranges(&mut self, range_a: &[KValue], range_b: &[KValue]) -> Result<bool> {
-        if range_a.len() != range_b.len() {
-            return Ok(false);
-        }
+    // Comparing nested values can run functions of the script, which might modify the containers that
+    // are being compared, so no container stays borrowed here.
+    fn compare_contents(
+        &mut self,
+        a: &KValue,
+        b: &KValue,
+        limits: &mut RecursionLimits,
+    ) -> Result<bool> {
+        use KValue::*;
 
-        for (value_a, value_b) in range_a.iter().zip(range_b.iter()) {
-            match self.run_binary_op(BinaryOp::Equal, value_a.clone(), value_b.clone())? {
-                KValue::Bool(true) => {}
-                KValue::Bool(false) => return Ok(false),
-                other => {
-                    return runtime_error!(
-                        "Expected Bool from equality comparison, found '{}'",
-                        other.type_as_string()
-                    );
+        let result = match (a, b) {
+            (Null, Null) => true,
+            (Number(a), Number(b)) => a == b,
+            (Bool(a), Bool(b)) => a == b,
+            (Str(a), Str(b)) => a == b,
+            (Range(a), Range(b)) => a == b,
+            (List(a), List(b)) => return self.compare_lists(a, b, limits),
+            (Tuple(a), Tuple(b)) => {
+                if a.len() != b.len() {
+                    return Ok(false);
                 }
+                for (value_a, value_b) in a.iter().zip(b.iter()) {
+                    if !self.compare_nested(value_a, value_b, limits)? {
+                        return Ok(false);
+                    }
+                }
+                true
             }
-        }
+            (Map(a), Map(b)) => {
+                if a.len() != b.len() {
+                    return Ok(false);
+                }
+                for i in 0..a.len() {
+                    let entry = a
+                        .data()
+                        .get_index(i)
+                        .map(|(key, value)| (key.clone(), value.clone()));
+                    let Some((key, value_a)) = entry else {
+                        return Ok(false);
+                    };
+                    let Some(value_b) = b.get(&key) else {
+                        return Ok(false);
+                    };
+                    if !self.compare_nested(&value_a, &value_b, limits)? {
+                        return Ok(false);
+                    }
+                }
+                true
+            }
+            (Function(a), Function(b)) => {
+                a.chunk == b.chunk
+                    && a.ip == b.ip
+                    && match (a.captures(), b.captures()) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => return self.compare_lists(a, b, limits),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        };
 
-        Ok(true)
+        Ok(result)
     }
 
-    // Called from run_equal / run_not_equal to compare the contents of maps
-    fn compare_value_maps(&mut self, map_a: KMap, map_b: KMap) -> Result<bool> {
-        if map_a.len() != map_b.len() {
+    fn compare_lists(
+        &mut self,
+        a: &KList,
+        b: &KList,
+        limits: &mut RecursionLimits,
+    ) -> Result<bool> {
+        if a.len() != b.len() {
             return Ok(false);
         }
-
-        for (key_a, value_a) in map_a.data().iter() {
-            let Some(value_b) = map_b.get(key_a) else {
+        for i in 0..a.len() {
+            let value_a = a.data().get(i).cloned();
+            let value_b = b.data().get(i).cloned();
+            let (Some(value_a), Some(value_b)) = (value_a, value_b) else {
                 return Ok(false);
             };
-            match self.run_binary_op(BinaryOp::Equal, value_a.clone(), value_b)? {
-                KValue::Bool(true) => {}
-                KValue::Bool(false) => return Ok(false),
-                other => {
-                    return runtime_error!(
-                        "Expected Bool from equality comparison, found '{}'",
-                        other.type_as_string()
-                    );
-                }
+            if !self.compare_nested(&value_a, &value_b, limits)? {
+                return Ok(false);
             }
         }
-
         Ok(true)
     }
 
@@ -3305,6 +3319,11 @@ impl KotoVm {
 
         self.unpack_packed_arguments(&mut info)?;
 
+        // The arguments are accessed with u8 register ids, starting after the frame base
+        if info.frame_base as usize + info.arg_count as usize >= u8::MAX as usize {
+            return runtime_error!("Overflow of the current frame's register stack");
+        }
+
         match callable {
             Function(f) => {
                 if f.flags.is_generator() {
@@ -3832,6 +3851,9 @@ impl KotoVm {
 
             // If the popped frame should stop execution then return the value
             if popped_frame.execution_barrier {
+                // The caller might be an instruction that's executed in a loop, so make sure that the
+                // frame's registers don't accumulate.
+                self.registers.truncate(popped_frame.register_base);
                 Ok(Some(return_value))
             } else {
                 // Execution will continue, so minimize the register stack by discarding registers
@@ -3892,8 +3914,14 @@ impl KotoVm {
     }
 
     // Returns the register id that corresponds to the next push to the value stack
-    fn next_register(&self) -> u8 {
-        (self.registers.len() - self.register_base) as u8
+    //
+    // An error is returned if there isn't enough space for `count` registers in the current frame.
+    fn free_registers(&self, count: usize) -> Result<u8> {
+        let register = self.new_frame_base()?;
+        if register as usize + count > u8::MAX as usize + 1 {
+            return runtime_error!("Overflow of the current frame's register stack");
+        }
+        Ok(register)
     }
 
     // Sets the register, which must already be available in the stack

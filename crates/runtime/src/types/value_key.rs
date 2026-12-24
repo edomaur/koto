@@ -23,7 +23,7 @@ impl TryFrom<KValue> for ValueKey {
     type Error = Error;
 
     fn try_from(value: KValue) -> Result<Self, Self::Error> {
-        if value.is_hashable() {
+        if value.check_hashable()? {
             Ok(Self(value))
         } else {
             runtime_error!("only hashable values can be used as value keys")

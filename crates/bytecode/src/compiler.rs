@@ -674,13 +674,16 @@ impl Compiler {
             is_generator,
         } = params;
 
-        self.frame_stack.push(Frame::new(
+        let frame_args = self.collect_args(args, ctx)?;
+        let frame = Frame::new(
             local_count,
-            &self.collect_args(args, ctx)?,
+            &frame_args,
             captures,
             output_type,
             is_generator,
-        ));
+        )
+        .map_err(|e| self.make_error(e))?;
+        self.frame_stack.push(frame);
 
         // Check argument types and unpack nested args
         for (arg_index, arg) in args.iter().enumerate() {
@@ -2721,7 +2724,8 @@ impl Compiler {
                     }
                 }
                 _ => {
-                    let max_batch_size = self.frame().available_registers_count() as usize;
+                    // If there are no registers left, then pushing the first one is an error
+                    let max_batch_size = (self.frame().available_registers_count() as usize).max(1);
                     for elements_batch in elements.chunks(max_batch_size) {
                         let stack_count = self.stack_count();
                         let start_register = self.frame().next_temporary_register();

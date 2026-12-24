@@ -43,14 +43,15 @@ pub fn make_module() -> KMap {
     });
 
     result.add_fn("hash", |ctx| match ctx.args() {
-        [value] => match ValueKey::try_from(value.clone()) {
-            Ok(key) => {
+        [value] => {
+            if value.check_hashable()? {
                 let mut hasher = KotoHasher::default();
-                key.hash(&mut hasher);
+                ValueKey::try_from(value.clone())?.hash(&mut hasher);
                 Ok(hasher.finish().into())
+            } else {
+                Ok(KValue::Null)
             }
-            Err(_) => Ok(KValue::Null),
-        },
+        }
         unexpected => unexpected_args("|Any|", unexpected),
     });
 
