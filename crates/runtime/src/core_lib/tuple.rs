@@ -96,6 +96,7 @@ pub fn make_module() -> KMap {
 
         match ctx.instance_and_args(is_tuple, expected_error)? {
             (KValue::Tuple(t), []) => {
+                ctx.vm.request_elements::<KValue>(t.len())?;
                 let mut result = t.to_vec();
 
                 sort_values(ctx.vm, &mut result)?;
@@ -116,7 +117,10 @@ pub fn make_module() -> KMap {
         let expected_error = "|Tuple|";
 
         match ctx.instance_and_args(is_tuple, expected_error)? {
-            (KValue::Tuple(t), []) => Ok(KValue::List(KList::from_slice(t))),
+            (KValue::Tuple(t), []) => {
+                ctx.vm.request_elements::<KValue>(t.len())?;
+                Ok(KValue::List(KList::from_slice(t)))
+            }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),
         }
     });

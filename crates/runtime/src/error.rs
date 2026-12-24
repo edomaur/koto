@@ -28,6 +28,8 @@ pub enum ErrorKind {
     Timeout(Duration),
     #[error("execution interrupted")]
     Interrupted,
+    #[error("out of memory (an allocation of {0} bytes was refused)")]
+    AllocationRefused(usize),
 
     #[error("iterator output too large to collect into {collection}")]
     IteratorOutOfMemory { collection: &'static str },
@@ -155,11 +157,15 @@ impl Error {
         }
     }
 
-    /// Returns true if the host stopped execution, via either the execution limit or an interrupt
+    /// Returns true if the host stopped execution, via the execution limit, an interrupt, or the
+    /// allocation guard
     ///
     /// These errors can't be caught by a script.
     pub fn is_execution_stopped(&self) -> bool {
-        matches!(self.error, ErrorKind::Timeout(_) | ErrorKind::Interrupted)
+        matches!(
+            self.error,
+            ErrorKind::Timeout(_) | ErrorKind::Interrupted | ErrorKind::AllocationRefused(_)
+        )
     }
 
     /// Returns true if the error kind is [`ErrorKind::Unimplemented`]

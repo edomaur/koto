@@ -2,7 +2,10 @@ use std::{collections::TryReserveError, fmt, result::Result as StdResult};
 
 use koto_memory::Address;
 
-use crate::{KString, KotoVm};
+use crate::{KString, KotoVm, Result, vm::RecursionLimits};
+
+// More than is added around a value when it's displayed in a container
+const MAX_DECORATION: usize = 16;
 
 /// A helper for converting Koto values to strings
 #[derive(Default)]
@@ -15,6 +18,7 @@ pub struct DisplayContext<'a> {
     parent_containers: Vec<Address>,
     /// True when the resulting string is to be used in a debug context.
     debug: bool,
+    limits: RecursionLimits,
 }
 
 impl<'a> DisplayContext<'a> {
@@ -25,6 +29,7 @@ impl<'a> DisplayContext<'a> {
             vm: Some(vm),
             parent_containers: Vec::default(),
             debug: false,
+            limits: RecursionLimits::new(Some(vm.context().clone())),
         }
     }
 
@@ -35,6 +40,7 @@ impl<'a> DisplayContext<'a> {
             vm: Some(vm),
             parent_containers: Vec::default(),
             debug: false,
+            limits: RecursionLimits::new(Some(vm.context().clone())),
         }
     }
 
@@ -70,6 +76,25 @@ impl<'a> DisplayContext<'a> {
             self.try_reserve(s_len)?;
         }
         s.append(&mut self.result);
+        Ok(())
+    }
+
+    // Checks the runtime's limits before a value is displayed that adds at least `len` bytes
+    pub(crate) fn check_limits(&mut self, len: usize) -> Result<()> {
+        // Leave room for quotes and separators, so that they don't cause a reallocation themselves
+        let len = len.saturating_add(MAX_DECORATION);
+        if self.result.capacity() - self.result.len() < len {
+            self.grow(len)?;
+        }
+        self.limits.check()
+    }
+
+    #[cold]
+    fn grow(&mut self, additional: usize) -> Result<()> {
+        if let Some(vm) = self.vm {
+            vm.request_growth::<u8>(self.result.len(), self.result.capacity(), additional)?;
+            self.result.reserve(additional);
+        }
         Ok(())
     }
 

@@ -57,10 +57,14 @@ pub fn make_module() -> KMap {
 
         match ctx.instance_and_args(is_list, expected_error)? {
             (KValue::List(l), [KValue::List(other)]) => {
+                ctx.vm
+                    .request_growth::<KValue>(l.len(), l.data().capacity(), other.len())?;
                 l.data_mut().extend(other.data().iter().cloned());
                 Ok(KValue::List(l.clone()))
             }
             (KValue::List(l), [KValue::Tuple(other)]) => {
+                ctx.vm
+                    .request_growth::<KValue>(l.len(), l.data().capacity(), other.len())?;
                 l.data_mut().extend(other.iter().cloned());
                 Ok(KValue::List(l.clone()))
             }
@@ -72,11 +76,23 @@ pub fn make_module() -> KMap {
                 {
                     let mut list_data = l.data_mut();
                     let (size_hint, _) = iterator.size_hint();
+                    ctx.vm.request_growth::<KValue>(
+                        list_data.len(),
+                        list_data.capacity(),
+                        size_hint,
+                    )?;
                     list_data.reserve(size_hint);
 
                     for value in iterator.map(collect_pair) {
                         match value {
-                            KIteratorOutput::Value(value) => list_data.push(value.clone()),
+                            KIteratorOutput::Value(value) => {
+                                ctx.vm.request_growth::<KValue>(
+                                    list_data.len(),
+                                    list_data.capacity(),
+                                    1,
+                                )?;
+                                list_data.push(value)
+                            }
                             KIteratorOutput::Error(error) => return Err(error),
                             _ => unreachable!(),
                         }
@@ -149,6 +165,8 @@ pub fn make_module() -> KMap {
                     return runtime_error!("index out of bounds");
                 }
 
+                ctx.vm
+                    .request_growth::<KValue>(l.len(), l.data().capacity(), 1)?;
                 l.data_mut().insert(index, value.clone());
                 Ok(KValue::List(l.clone()))
             }
@@ -194,6 +212,8 @@ pub fn make_module() -> KMap {
 
         match ctx.instance_and_args(is_list, expected_error)? {
             (KValue::List(l), [value]) => {
+                ctx.vm
+                    .request_growth::<KValue>(l.len(), l.data().capacity(), 1)?;
                 l.data_mut().push(value.clone());
                 Ok(KValue::List(l.clone()))
             }
@@ -225,10 +245,20 @@ pub fn make_module() -> KMap {
                 runtime_error!("expected a non-negative size")
             }
             (KValue::List(l), [KValue::Number(n)]) => {
+                ctx.vm.request_growth::<KValue>(
+                    l.len(),
+                    l.data().capacity(),
+                    usize::from(n).saturating_sub(l.len()),
+                )?;
                 l.data_mut().resize(n.into(), KValue::Null);
                 Ok(KValue::List(l.clone()))
             }
             (KValue::List(l), [KValue::Number(n), value]) => {
+                ctx.vm.request_growth::<KValue>(
+                    l.len(),
+                    l.data().capacity(),
+                    usize::from(n).saturating_sub(l.len()),
+                )?;
                 l.data_mut().resize(n.into(), value.clone());
                 Ok(KValue::List(l.clone()))
             }
@@ -253,7 +283,8 @@ pub fn make_module() -> KMap {
                 match len.cmp(&new_size) {
                     Ordering::Greater => l.data_mut().truncate(new_size),
                     Ordering::Less => {
-                        l.data_mut().reserve(new_size);
+                        ctx.vm.request_elements::<KValue>(new_size)?;
+                        l.data_mut().reserve(new_size - len);
                         for _ in 0..new_size - len {
                             let new_value = ctx.vm.call_function(f.clone(), &[])?;
                             l.data_mut().push(new_value);
@@ -394,7 +425,10 @@ pub fn make_module() -> KMap {
         let expected_error = "|List|";
 
         match ctx.instance_and_args(is_list, expected_error)? {
-            (KValue::List(l), []) => Ok(KValue::Tuple(l.data().as_slice().into())),
+            (KValue::List(l), []) => {
+                ctx.vm.request_elements::<KValue>(l.len())?;
+                Ok(KValue::Tuple(l.data().as_slice().into()))
+            }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),
         }
     });

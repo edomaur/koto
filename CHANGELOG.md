@@ -87,6 +87,8 @@ The Koto project adheres to
 - `KotoSettings::inherit_args` and `KotoSettings::inherit_io` have been added to use the args / io of the current process
 - `koto_parser::Ast` now exposes top-level assigned IDs and accessed non-locals.
 - `KotoVmSettings::interrupt` and `KotoSettings::with_interrupt` have been added to allow a script to be stopped by setting a flag, e.g. from another thread.
+- `KotoVmSettings::allocation_guard` and `KotoSettings::with_allocation_guard` have been added to allow a host to refuse large allocations, which would otherwise abort the process if they fail.
+- `KotoVm::request_memory` has been added to allow native functions to ask the guard.
 - `KotoVm::execution_scope` has been added to allow several calls to share a single execution limit.
 
 #### Core Library
@@ -168,6 +170,8 @@ The Koto project adheres to
 
 - Making subtubles of subtuples when using a non-zero start index now works as expected.
   - e.g. `(1, 2, 3)[1..][1..]` would previously panic.
+- A number's precision in a formatted string is now limited to 65535, larger values would previously panic.
+- The execution limit and interrupts are now also checked while a value is being displayed or deep-copied. A small value that contains the same containers many times over could previously take forever.
 
 #### Core Library
 

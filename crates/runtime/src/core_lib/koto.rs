@@ -2,6 +2,7 @@
 
 use crate::Result;
 use crate::prelude::*;
+use crate::vm::{MapEntry, RecursionLimits};
 use koto_bytecode::CompilerSettings;
 use koto_derive::{KotoCopy, KotoType};
 use koto_memory::Ptr;
@@ -16,8 +17,12 @@ pub fn make_module() -> KMap {
 
     result.add_fn("copy", |ctx| match ctx.args() {
         [KValue::Iterator(iter)] => Ok(iter.make_copy()?.into()),
-        [KValue::List(l)] => Ok(KList::with_data(l.data().clone()).into()),
+        [KValue::List(l)] => {
+            ctx.vm.request_elements::<KValue>(l.len())?;
+            Ok(KList::with_data(l.data().clone()).into())
+        }
         [KValue::Map(m)] => {
+            ctx.vm.request_elements::<MapEntry>(m.len())?;
             let result = KMap::with_contents(
                 m.data().clone(),
                 m.meta_map().map(|meta| meta.borrow().clone()),
@@ -30,7 +35,10 @@ pub fn make_module() -> KMap {
     });
 
     result.add_fn("deep_copy", |ctx| match ctx.args() {
-        [value] => value.deep_copy(),
+        [value] => {
+            let mut limits = RecursionLimits::new(Some(ctx.vm.context().clone()));
+            value.deep_copy_with_limits(&mut limits)
+        }
         unexpected => unexpected_args("|Any|", unexpected),
     });
 

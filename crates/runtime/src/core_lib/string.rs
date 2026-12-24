@@ -69,7 +69,10 @@ pub fn make_module() -> KMap {
         let expected_error = "|String|";
 
         match ctx.instance_and_args(is_string, expected_error)? {
-            (KValue::Str(s), []) => Ok(s.escape_default().to_string().into()),
+            (KValue::Str(s), []) => {
+                ctx.vm.request_memory(s.escape_default().count())?;
+                Ok(s.escape_default().to_string().into())
+            }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),
         }
     });
@@ -79,13 +82,18 @@ pub fn make_module() -> KMap {
             let iterable = iterable.clone();
             let iterator = ctx.vm.make_iterator(iterable)?;
             let (size_hint, _) = iterator.size_hint();
+            ctx.vm.request_memory(size_hint)?;
             let mut bytes = Vec::<u8>::with_capacity(size_hint);
 
             for output in iterator.map(collect_pair) {
                 use KIteratorOutput as Output;
                 match output {
                     Output::Value(KValue::Number(n)) => match u8::try_from(i64::from(n)) {
-                        Ok(byte) => bytes.push(byte),
+                        Ok(byte) => {
+                            ctx.vm
+                                .request_growth::<u8>(bytes.len(), bytes.capacity(), 1)?;
+                            bytes.push(byte)
+                        }
                         Err(_) => return runtime_error!("'{n}' is out of the valid byte range"),
                     },
                     Output::Value(unexpected) => return unexpected_type("Number", &unexpected),
@@ -129,7 +137,9 @@ pub fn make_module() -> KMap {
         match ctx.instance_and_args(is_string, expected_error)? {
             (KValue::Str(input), [KValue::Number(n)]) => {
                 if *n >= 0.0 {
-                    let result = input.as_str().repeat(usize::from(n));
+                    let n = usize::from(n);
+                    ctx.vm.request_memory(input.len().saturating_mul(n))?;
+                    let result = input.as_str().repeat(n);
                     Ok(result.into())
                 } else {
                     runtime_error!("expected a non-negative number")
@@ -144,6 +154,11 @@ pub fn make_module() -> KMap {
 
         match ctx.instance_and_args(is_string, expected_error)? {
             (KValue::Str(input), [KValue::Str(pattern), KValue::Str(replace)]) => {
+                if replace.len() > pattern.len() {
+                    let count = input.matches(pattern.as_str()).count();
+                    let growth = count.saturating_mul(replace.len() - pattern.len());
+                    ctx.vm.request_memory(input.len().saturating_add(growth))?;
+                }
                 Ok(input.replace(pattern.as_str(), replace).into())
             }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),

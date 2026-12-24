@@ -41,6 +41,8 @@ pub fn sort_by_key(
     input: &[KValue],
     key_fn: KValue,
 ) -> Result<Vec<(KValue, KValue)>, Error> {
+    vm.request_elements::<(KValue, KValue)>(input.len())?;
+
     // Build up a vec of key/value pairs by calling key_fn for each value
     let mut keys_and_values: Vec<(KValue, KValue)> = input
         .iter()

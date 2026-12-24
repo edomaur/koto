@@ -34,7 +34,7 @@ pub enum ControlFlow {
 }
 
 /// State shared between concurrent VMs
-struct VmContext {
+pub(crate) struct VmContext {
     // The settings that were used to initialize the runtime
     settings: KotoVmSettings,
     // The runtime's prelude
@@ -97,6 +97,29 @@ impl VmContext {
         self.settings.execution_limit.is_some() || self.settings.interrupt.is_some()
     }
 
+    // Returns an error if the host doesn't allow an allocation of the given size
+    #[inline]
+    pub(crate) fn request_memory(&self, bytes: usize) -> Result<()> {
+        if bytes < MIN_GUARDED_ALLOCATION {
+            Ok(())
+        } else {
+            self.ask_allocation_guard(bytes)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn ask_allocation_guard(&self, bytes: usize) -> Result<()> {
+        match &self.settings.allocation_guard {
+            Some(guard) if !guard(bytes) => Err(ErrorKind::AllocationRefused(bytes).into()),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn request_elements<T>(&self, count: usize) -> Result<()> {
+        self.request_memory(count.saturating_mul(size_of::<T>()))
+    }
+
     // Returns an error if execution has to stop
     //
     // The interrupt flag is checked each time, and the clock once in every `FLAG_CHECKS_PER_CLOCK_READ`.
@@ -135,6 +158,12 @@ pub trait ModuleImportedCallback: Fn(&Path) + KotoSend + KotoSync {}
 // Implement the trait for any matching function
 impl<T> ModuleImportedCallback for T where T: Fn(&Path) + KotoSend + KotoSync {}
 
+/// The trait used by the allocation guard, see [KotoVmSettings::allocation_guard]
+pub trait AllocationGuard: Fn(usize) -> bool + KotoSend + KotoSync {}
+
+// Implement the trait for any matching function
+impl<T> AllocationGuard for T where T: Fn(usize) -> bool + KotoSend + KotoSync {}
+
 /// The configurable settings that should be used by the Koto runtime
 pub struct KotoVmSettings {
     /// Whether or not tests should be run when importing modules
@@ -169,6 +198,22 @@ pub struct KotoVmSettings {
     /// Default: `None`
     pub interrupt: Option<Arc<AtomicBool>>,
 
+    /// An optional function that decides if an allocation is allowed, given its size in bytes
+    ///
+    /// Rust aborts the process when an allocation fails, so without a guard a script like
+    /// `'x'.repeat 1e12` can end the host.
+    ///
+    /// The guard is called before a container or string is allocated or grown, when a script can make
+    /// the size arbitrarily large. Sizes are estimates, and small allocations aren't reported.
+    /// Memory that's released isn't reported either, so a guard that wants to limit the total needs to
+    /// know from elsewhere how much is in use.
+    ///
+    /// If the guard returns `false` then execution ends with an
+    /// [AllocationRefused](ErrorKind::AllocationRefused) error, which can't be caught by a script.
+    ///
+    /// Default: `None`
+    pub allocation_guard: Option<Box<dyn AllocationGuard>>,
+
     /// An optional callback that is called whenever a module is imported by the runtime
     ///
     /// This allows you to track the runtime's dependencies, which might be useful if you want to
@@ -202,6 +247,7 @@ impl Default for KotoVmSettings {
             run_import_tests: true,
             execution_limit: None,
             interrupt: None,
+            allocation_guard: None,
             module_imported_callback: None,
             stdin: make_ptr!(UnavailableStdin::default()),
             stdout: make_ptr!(UnavailableStdout::default()),
@@ -375,6 +421,42 @@ impl KotoVm {
     /// The deadline is shared by all VMs that were spawned from the same runtime.
     pub fn execution_scope(&self) -> ExecutionScope {
         ExecutionScope::new(self.context.clone())
+    }
+
+    /// Asks the host if an allocation of the given size is allowed
+    ///
+    /// Native functions should call this before making an allocation when a script can make its size
+    /// arbitrarily large. The error should be returned to the caller.
+    ///
+    /// See [KotoVmSettings::allocation_guard].
+    pub fn request_memory(&self, bytes: usize) -> Result<()> {
+        self.context.request_memory(bytes)
+    }
+
+    // Requests memory for a new collection
+    pub(crate) fn request_elements<T>(&self, count: usize) -> Result<()> {
+        self.context.request_elements::<T>(count)
+    }
+
+    // Requests memory for adding to a collection, if that causes it to be reallocated
+    #[inline]
+    pub(crate) fn request_growth<T>(
+        &self,
+        len: usize,
+        capacity: usize,
+        additional: usize,
+    ) -> Result<()> {
+        if capacity - len >= additional {
+            return Ok(());
+        }
+        let count = len
+            .saturating_add(additional)
+            .max(capacity.saturating_mul(2));
+        self.context.request_elements::<T>(count)
+    }
+
+    pub(crate) fn context(&self) -> &Ptr<VmContext> {
+        &self.context
     }
 
     /// Continues execution in a suspended VM
@@ -960,9 +1042,7 @@ impl KotoVm {
             }
             SequenceToList { register } => self.run_sequence_to_list(register)?,
             SequenceToTuple { register } => self.run_sequence_to_tuple(register)?,
-            StringStart { size_hint } => self
-                .string_builders
-                .push(String::with_capacity(size_hint as usize)),
+            StringStart { size_hint } => self.run_string_start(size_hint)?,
             StringPush {
                 value,
                 format_options,
@@ -1571,6 +1651,7 @@ impl KotoVm {
         let result = match self.clone_register(value) {
             List(list) => {
                 let index = signed_index_to_unsigned(index, list.data().len());
+                self.request_elements::<KValue>(list.len())?;
                 if is_slice_to {
                     list.data()
                         .get(..index)
@@ -1610,6 +1691,7 @@ impl KotoVm {
             Map(m) => {
                 let data = m.data();
                 let index = signed_index_to_unsigned(index, data.len());
+                self.request_elements::<MapEntry>(data.len())?;
                 if is_slice_to {
                     data.make_data_slice(..index)
                         .map_or(Null, |slice| KMap::with_data(slice).into())
@@ -1762,6 +1844,7 @@ impl KotoVm {
                         self.set_register(result, display_context.result().into());
                         Ok(())
                     }
+                    Err(error) if error.is_execution_stopped() => Err(error),
                     Err(_) => runtime_error!("failed to get display value"),
                 }
             }
@@ -1783,6 +1866,7 @@ impl KotoVm {
                         self.set_register(result, display_context.result().into());
                         Ok(())
                     }
+                    Err(error) if error.is_execution_stopped() => Err(error),
                     Err(_) => runtime_error!("failed to get display value"),
                 }
             }
@@ -1799,17 +1883,8 @@ impl KotoVm {
 
         let result_value = match (lhs_value, rhs_value) {
             (Number(a), Number(b)) => Number(a + b),
-            (Str(a), Str(b)) => {
-                let result = a.to_string() + b.as_ref();
-                Str(result.into())
-            }
-            (List(a), List(b)) => {
-                let result: ValueVec = a.data().iter().chain(b.data().iter()).cloned().collect();
-                List(KList::with_data(result))
-            }
-            (Tuple(a), Tuple(b)) => {
-                let result: Vec<_> = a.iter().chain(b.iter()).cloned().collect();
-                Tuple(result.into())
+            (Str(_), Str(_)) | (List(_), List(_)) | (Tuple(_), Tuple(_)) => {
+                self.concatenate(lhs_value, rhs_value)?
             }
             (Map(m), _) if m.contains_meta_key(&Add.into()) => {
                 let lhs_value = lhs_value.clone();
@@ -1823,7 +1898,40 @@ impl KotoVm {
                 call_metamap_binary_op_rhs!(self, AddRhs, m, lhs_value, rhs_value, result);
             }
             (_, Object(o)) => call_object_binary_op!(AddRhs, add_rhs, o, lhs_value, rhs_value),
+            (Map(_), Map(_)) => self.concatenate(lhs_value, rhs_value)?,
+            _ => return binary_op_error(lhs_value, rhs_value, Add),
+        };
+
+        self.set_register(result, result_value);
+        Ok(())
+    }
+
+    // Kept apart from run_add, which has to be fast for numbers
+    #[inline(never)]
+    fn concatenate(&self, lhs: &KValue, rhs: &KValue) -> Result<KValue> {
+        use KValue::*;
+
+        let result = match (lhs, rhs) {
+            (Str(a), Str(b)) => {
+                let len = a.len() + b.len();
+                self.request_memory(len)?;
+                let mut result = String::with_capacity(len);
+                result.push_str(a);
+                result.push_str(b);
+                Str(result.into())
+            }
+            (List(a), List(b)) => {
+                self.request_elements::<KValue>(a.len() + b.len())?;
+                let result: ValueVec = a.data().iter().chain(b.data().iter()).cloned().collect();
+                List(KList::with_data(result))
+            }
+            (Tuple(a), Tuple(b)) => {
+                self.request_elements::<KValue>(a.len() + b.len())?;
+                let result: Vec<_> = a.iter().chain(b.iter()).cloned().collect();
+                Tuple(result.into())
+            }
             (Map(a), Map(b)) => {
+                self.request_elements::<MapEntry>(a.len() + b.len())?;
                 let mut data = a.data().clone();
                 data.extend(b.data().iter().map(|(k, v)| (k.clone(), v.clone())));
                 let meta = match (a.meta_map(), b.meta_map()) {
@@ -1838,11 +1946,9 @@ impl KotoVm {
                 };
                 Map(KMap::with_contents(data, meta))
             }
-            _ => return binary_op_error(lhs_value, rhs_value, Add),
+            _ => return binary_op_error(lhs, rhs, BinaryOp::Add),
         };
-
-        self.set_register(result, result_value);
-        Ok(())
+        Ok(result)
     }
 
     fn run_subtract(&mut self, result: u8, lhs: u8, rhs: u8) -> Result<()> {
@@ -2687,6 +2793,7 @@ impl KotoVm {
             }
             (List(l), Range(range)) => {
                 let indices = range.indices(l.len());
+                self.request_elements::<KValue>(indices.len())?;
                 List(KList::from_slice(&l.data()[indices]))
             }
             (Tuple(t), Number(n)) => {
@@ -3461,6 +3568,14 @@ impl KotoVm {
         }
     }
 
+    fn run_string_start(&mut self, size_hint: u32) -> Result<()> {
+        // The hint includes the minimum widths of formatted values
+        self.request_memory(size_hint as usize)?;
+        self.string_builders
+            .push(String::with_capacity(size_hint as usize));
+        Ok(())
+    }
+
     fn run_string_push(
         &mut self,
         value_register: u8,
@@ -3472,6 +3587,13 @@ impl KotoVm {
         // Render the value as a string, applying the precision option if specified
         let precision = format_options.and_then(|options| options.precision);
         let representation = format_options.and_then(|options| options.representation);
+        if value_is_number
+            && let Some(precision) = precision
+            && precision > u16::MAX as u32
+        {
+            // Rust panics when it's asked to format a number with more digits
+            return runtime_error!("precision is limited to {} digits", u16::MAX);
+        }
         let rendered = match value {
             KValue::Number(n) => match (precision, representation) {
                 (_, Some(representation)) => {
@@ -3540,6 +3662,11 @@ impl KotoVm {
                         None => KString::from(" "),
                     };
                     let fill_chars = min_width - len;
+                    self.request_memory(
+                        fill.len()
+                            .saturating_mul(fill_chars)
+                            .saturating_add(rendered.len()),
+                    )?;
 
                     match options.alignment {
                         StringAlignment::Default => {
@@ -3571,6 +3698,9 @@ impl KotoVm {
         };
 
         // Add the result to the string builder
+        if let Some(builder) = self.string_builders.last() {
+            self.request_growth::<u8>(builder.len(), builder.capacity(), result.len())?;
+        }
         if let Some(builder) = self.string_builders.last_mut() {
             builder.push_str(&result);
             Ok(())
@@ -3848,7 +3978,7 @@ impl fmt::Debug for KotoVm {
     }
 }
 
-fn binary_op_error(lhs: &KValue, rhs: &KValue, op: BinaryOp) -> Result<()> {
+fn binary_op_error<T>(lhs: &KValue, rhs: &KValue, op: BinaryOp) -> Result<T> {
     runtime_error!(ErrorKind::InvalidBinaryOp {
         lhs: lhs.clone(),
         rhs: rhs.clone(),
@@ -4130,6 +4260,63 @@ struct CallInfo {
 const STEPS_PER_FLAG_CHECK: u32 = 16;
 // The number of flag checks between two looks at the clock, which are more expensive
 const FLAG_CHECKS_PER_CLOCK_READ: u32 = 8;
+
+// Allocations that are smaller than this aren't worth asking about
+const MIN_GUARDED_ALLOCATION: usize = 1024;
+
+// The memory taken by an entry in a [ValueMap], with its hash and its position in the hash table
+pub(crate) type MapEntry = (ValueKey, KValue, [u64; 2]);
+
+// Checks the execution limits in native code that recurses into nested values
+//
+// Containers can hold the same value several times, so a small value can take forever to visit.
+pub(crate) struct RecursionLimits {
+    context: Option<Ptr<VmContext>>,
+    countdown: LimitCountdown,
+}
+
+impl RecursionLimits {
+    pub(crate) fn new(context: Option<Ptr<VmContext>>) -> Self {
+        Self {
+            context: context.filter(|context| {
+                context.has_limits() || context.settings.allocation_guard.is_some()
+            }),
+            countdown: LimitCountdown {
+                steps: STEPS_PER_FLAG_CHECK - 1,
+                flag_checks: FLAG_CHECKS_PER_CLOCK_READ - 1,
+            },
+        }
+    }
+
+    // Should be called for each value
+    #[inline]
+    pub(crate) fn check(&mut self) -> Result<()> {
+        let Some(context) = &self.context else {
+            return Ok(());
+        };
+        if !self.countdown.step() {
+            return Ok(());
+        }
+        let deadline = context.run_deadline.borrow().deadline;
+        match context.check_limits(&mut self.countdown, deadline) {
+            Some(error) => Err(error.into()),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn request_elements<T>(&self, count: usize) -> Result<()> {
+        match &self.context {
+            Some(context) => context.request_elements::<T>(count),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Default for RecursionLimits {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
 
 // Counts down to the next check of the execution limits, starting with a check at the first step
 #[derive(Default)]

@@ -1,7 +1,7 @@
 //! The `map` core library module
 
 use super::{iterator::adaptors, value_sort::compare_values};
-use crate::{Result, prelude::*};
+use crate::{Result, prelude::*, vm::MapEntry};
 use std::cmp::Ordering;
 
 /// Initializes the `map` core library module
@@ -37,6 +37,8 @@ pub fn make_module() -> KMap {
 
         match map_instance_and_args(ctx, expected_error)? {
             (KValue::Map(m), [KValue::Map(other)]) => {
+                ctx.vm
+                    .request_growth::<MapEntry>(m.len(), m.data().capacity(), other.len())?;
                 m.data_mut().extend(
                     other
                         .data()
@@ -53,6 +55,11 @@ pub fn make_module() -> KMap {
                 {
                     let mut map_data = m.data_mut();
                     let (size_hint, _) = iterator.size_hint();
+                    ctx.vm.request_growth::<MapEntry>(
+                        map_data.len(),
+                        map_data.capacity(),
+                        size_hint,
+                    )?;
                     map_data.reserve(size_hint);
 
                     for output in iterator {
@@ -68,6 +75,11 @@ pub fn make_module() -> KMap {
                             Output::Error(error) => return Err(error),
                         };
 
+                        ctx.vm.request_growth::<MapEntry>(
+                            map_data.len(),
+                            map_data.capacity(),
+                            1,
+                        )?;
                         map_data.insert(ValueKey::try_from(key.clone())?, value);
                     }
                 }
@@ -144,14 +156,20 @@ pub fn make_module() -> KMap {
         let expected_error = "|Map, Any|, or |Map, Any, Any|";
 
         match map_instance_and_args(ctx, expected_error)? {
-            (KValue::Map(m), [key]) => match m
-                .data_mut()
-                .insert(ValueKey::try_from(key.clone())?, KValue::Null)
-            {
-                Some(old_value) => Ok(old_value),
-                None => Ok(KValue::Null),
-            },
+            (KValue::Map(m), [key]) => {
+                ctx.vm
+                    .request_growth::<MapEntry>(m.len(), m.data().capacity(), 1)?;
+                match m
+                    .data_mut()
+                    .insert(ValueKey::try_from(key.clone())?, KValue::Null)
+                {
+                    Some(old_value) => Ok(old_value),
+                    None => Ok(KValue::Null),
+                }
+            }
             (KValue::Map(m), [key, value]) => {
+                ctx.vm
+                    .request_growth::<MapEntry>(m.len(), m.data().capacity(), 1)?;
                 match m
                     .data_mut()
                     .insert(ValueKey::try_from(key.clone())?, value.clone())
@@ -242,6 +260,7 @@ pub fn make_module() -> KMap {
                     Ok(value)
                 };
 
+                ctx.vm.request_elements::<MapEntry>(m.len())?;
                 let mut cache = ValueMap::with_capacity(m.len());
                 m.data_mut().sort_by(|key_a, value_a, key_b, value_b| {
                     if error.is_some() {

@@ -1,5 +1,6 @@
 //! The core value type used in the Koto runtime
 
+use crate::vm::{MapEntry, RecursionLimits};
 use crate::{KFunction, Ptr, Result, lazy, prelude::*};
 use std::{
     fmt::{self, Write},
@@ -60,27 +61,35 @@ impl KValue {
     ///
     /// This is used by `koto.deep_copy`.
     pub fn deep_copy(&self) -> Result<KValue> {
+        self.deep_copy_with_limits(&mut RecursionLimits::default())
+    }
+
+    pub(crate) fn deep_copy_with_limits(&self, limits: &mut RecursionLimits) -> Result<KValue> {
+        limits.check()?;
         let result = match &self {
             KValue::List(l) => {
+                limits.request_elements::<KValue>(l.len())?;
                 let result = l
                     .data()
                     .iter()
-                    .map(|v| v.deep_copy())
+                    .map(|v| v.deep_copy_with_limits(limits))
                     .collect::<Result<_>>()?;
                 KList::with_data(result).into()
             }
             KValue::Tuple(t) => {
+                limits.request_elements::<KValue>(t.len())?;
                 let result = t
                     .iter()
-                    .map(|v| v.deep_copy())
+                    .map(|v| v.deep_copy_with_limits(limits))
                     .collect::<Result<Vec<_>>>()?;
                 KValue::Tuple(result.into())
             }
             KValue::Map(m) => {
+                limits.request_elements::<MapEntry>(m.len())?;
                 let data = m
                     .data()
                     .iter()
-                    .map(|(k, v)| v.deep_copy().map(|v| (k.clone(), v)))
+                    .map(|(k, v)| v.deep_copy_with_limits(limits).map(|v| (k.clone(), v)))
                     .collect::<Result<_>>()?;
                 let meta = m.meta_map().map(|meta| meta.borrow().clone());
                 KMap::with_contents(data, meta).into()
@@ -193,6 +202,10 @@ impl KValue {
     /// Renders the value into the provided display context
     pub fn display(&self, ctx: &mut DisplayContext) -> Result<()> {
         use KValue::*;
+        ctx.check_limits(match self {
+            Str(s) => s.len(),
+            _ => 1,
+        })?;
         let _ = match self {
             Null => write!(ctx, "null"),
             Bool(b) => write!(ctx, "{b}"),

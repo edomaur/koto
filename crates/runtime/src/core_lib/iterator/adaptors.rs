@@ -2,8 +2,12 @@
 
 use super::collect_pair;
 use crate::{Error, ErrorKind, InstructionFrame, KIteratorOutput as Output, Result, prelude::*};
+use crate::{Ptr, vm::VmContext};
 use std::{collections::VecDeque, mem::take, result::Result as StdResult};
 use thiserror::Error;
+
+// The most that's allocated up front for a size that was chosen by a script
+const MAX_INITIAL_CAPACITY: usize = 256;
 
 /// An iterator that links the output of two iterators together in a chained sequence
 pub struct Chain {
@@ -105,7 +109,9 @@ impl Iterator for Chunks {
         for output in self.iter.clone().take(self.chunk_size) {
             match KValue::try_from(output) {
                 Ok(value) => chunk
-                    .get_or_insert_with(|| Vec::with_capacity(self.chunk_size))
+                    .get_or_insert_with(|| {
+                        Vec::with_capacity(self.chunk_size.min(MAX_INITIAL_CAPACITY))
+                    })
                     .push(value),
                 Err(error) => return Some(Output::Error(error)),
             }
@@ -164,7 +170,7 @@ impl Cycle {
 
         Self {
             iter,
-            cache: Vec::with_capacity(size_hint),
+            cache: Vec::with_capacity(size_hint.min(MAX_INITIAL_CAPACITY)),
             cycle_index: 0,
         }
     }
@@ -995,6 +1001,7 @@ pub struct Windows {
     iter: KIterator,
     cache: VecDeque<KValue>,
     window_size: usize,
+    context: Option<Ptr<VmContext>>,
 }
 
 impl Windows {
@@ -1005,9 +1012,18 @@ impl Windows {
         } else {
             Ok(Self {
                 iter,
-                cache: VecDeque::with_capacity(window_size),
+                cache: VecDeque::with_capacity(window_size.min(MAX_INITIAL_CAPACITY)),
                 window_size,
+                context: None,
             })
+        }
+    }
+
+    // Asks the VM's allocation guard before each window is copied
+    pub(crate) fn with_limits(self, vm: &KotoVm) -> Self {
+        Self {
+            context: Some(vm.context().clone()),
+            ..self
         }
     }
 }
@@ -1018,6 +1034,7 @@ impl KotoIterator for Windows {
             iter: self.iter.make_copy()?,
             cache: self.cache.clone(),
             window_size: self.window_size,
+            context: self.context.clone(),
         };
         Ok(KIterator::new(result))
     }
@@ -1041,6 +1058,11 @@ impl Iterator for Windows {
         }
 
         if self.cache.len() == self.window_size {
+            if let Some(context) = &self.context
+                && let Err(error) = context.request_elements::<KValue>(self.window_size)
+            {
+                return Some(Output::Error(error));
+            }
             let result: Vec<_> = self.cache.iter().cloned().collect();
             Some(KTuple::from(result).into())
         } else {

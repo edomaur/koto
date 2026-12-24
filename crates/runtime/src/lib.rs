@@ -29,7 +29,10 @@ pub use crate::{
         KotoField, KotoFunction, KotoHasher, KotoIterator, KotoObject, KotoType, MetaKey, MetaMap,
         MethodContext, ReadOp, UnaryOp, ValueKey, ValueMap, ValueVec, WriteOp,
     },
-    vm::{CallArgs, ExecutionScope, KotoVm, KotoVmSettings, ModuleImportedCallback, ReturnOrYield},
+    vm::{
+        AllocationGuard, CallArgs, ExecutionScope, KotoVm, KotoVmSettings, ModuleImportedCallback,
+        ReturnOrYield,
+    },
 };
 pub use koto_derive as derive;
 pub use koto_memory::{Borrow, BorrowMut, KCell, Ptr, PtrMut, lazy, make_ptr, make_ptr_mut};

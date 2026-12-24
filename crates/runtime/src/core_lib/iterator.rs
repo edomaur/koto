@@ -4,7 +4,9 @@ pub mod adaptors;
 pub mod generators;
 pub mod peekable;
 
-use crate::{Error, ErrorKind, KIteratorOutput as Output, Result, derive::*, prelude::*};
+use crate::{
+    Error, ErrorKind, KIteratorOutput as Output, Result, derive::*, prelude::*, vm::MapEntry,
+};
 
 static MODULE_NAME: &str = "core.iterator";
 
@@ -766,6 +768,7 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
+                ctx.vm.request_elements::<KValue>(size_hint)?;
                 let mut result = ValueVec::new();
                 if result.try_reserve(size_hint).is_err() {
                     return iter_out_of_memory_error("List");
@@ -774,6 +777,8 @@ pub fn make_module() -> KMap {
                 for output in iterator.map(collect_pair) {
                     match output {
                         Output::Value(value) => {
+                            ctx.vm
+                                .request_growth::<KValue>(result.len(), result.capacity(), 1)?;
                             if result.capacity() == result.len() && result.try_reserve(1).is_err() {
                                 return iter_out_of_memory_error("List");
                             }
@@ -799,6 +804,7 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
+                ctx.vm.request_elements::<MapEntry>(size_hint)?;
                 let mut result = ValueMap::default();
                 if result.try_reserve(size_hint).is_err() {
                     return iter_out_of_memory_error("Map");
@@ -817,6 +823,8 @@ pub fn make_module() -> KMap {
                     };
 
                     let key = ValueKey::try_from(key)?;
+                    ctx.vm
+                        .request_growth::<MapEntry>(result.len(), result.capacity(), 1)?;
                     if result.capacity() == result.len() && result.try_reserve(1).is_err() {
                         return iter_out_of_memory_error("Map");
                     }
@@ -839,6 +847,7 @@ pub fn make_module() -> KMap {
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
                 let mut display_context = DisplayContext::with_vm(ctx.vm);
+                ctx.vm.request_memory(size_hint)?;
                 if display_context.try_reserve(size_hint).is_err() {
                     return iter_out_of_memory_error("String");
                 }
@@ -846,6 +855,7 @@ pub fn make_module() -> KMap {
                 for output in iterator.map(collect_pair) {
                     match output {
                         Output::Value(KValue::Str(s)) => {
+                            display_context.check_limits(s.len())?;
                             if display_context.try_append(s).is_err() {
                                 return iter_out_of_memory_error("String");
                             }
@@ -854,7 +864,9 @@ pub fn make_module() -> KMap {
                             let mut value_context = DisplayContext::with_vm(ctx.vm);
                             value.display(&mut value_context)?;
 
-                            if display_context.try_append(value_context.result()).is_err() {
+                            let value = value_context.result();
+                            display_context.check_limits(value.len())?;
+                            if display_context.try_append(value).is_err() {
                                 return iter_out_of_memory_error("String");
                             }
                         }
@@ -878,6 +890,7 @@ pub fn make_module() -> KMap {
                 let iterator = ctx.vm.make_iterator(iterable)?;
                 let (size_hint, _) = iterator.size_hint();
 
+                ctx.vm.request_elements::<KValue>(size_hint)?;
                 let mut result = Vec::new();
                 if result.try_reserve(size_hint).is_err() {
                     return iter_out_of_memory_error("Tuple");
@@ -886,6 +899,8 @@ pub fn make_module() -> KMap {
                 for output in iterator.map(collect_pair) {
                     match output {
                         Output::Value(value) => {
+                            ctx.vm
+                                .request_growth::<KValue>(result.len(), result.capacity(), 1)?;
                             if result.capacity() == result.len() && result.try_reserve(1).is_err() {
                                 return iter_out_of_memory_error("Tuple");
                             }
@@ -911,7 +926,7 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let n = *n;
                 match adaptors::Windows::new(ctx.vm.make_iterator(iterable)?, n.into()) {
-                    Ok(result) => Ok(KIterator::new(result).into()),
+                    Ok(result) => Ok(KIterator::new(result.with_limits(ctx.vm)).into()),
                     Err(e) => runtime_error!("iterator.windows: {}", e),
                 }
             }

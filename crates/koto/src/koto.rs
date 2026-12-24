@@ -1,7 +1,8 @@
 use crate::{Error, Ptr, Result, prelude::*};
 use koto_bytecode::CompilerSettings;
 use koto_runtime::{
-    ExecutionScope, ModuleImportedCallback, SystemStderr, SystemStdin, SystemStdout,
+    AllocationGuard, ExecutionScope, ModuleImportedCallback, SystemStderr, SystemStdin,
+    SystemStdout,
 };
 use std::{
     sync::{Arc, atomic::AtomicBool},
@@ -265,6 +266,20 @@ impl KotoSettings {
         Self {
             vm_settings: KotoVmSettings {
                 interrupt: Some(interrupt),
+                ..self.vm_settings
+            },
+            ..self
+        }
+    }
+
+    /// Helper for conveniently defining a function that decides if an allocation is allowed
+    ///
+    /// See [KotoVmSettings::allocation_guard].
+    #[must_use]
+    pub fn with_allocation_guard(self, guard: impl AllocationGuard + 'static) -> Self {
+        Self {
+            vm_settings: KotoVmSettings {
+                allocation_guard: Some(Box::new(guard)),
                 ..self.vm_settings
             },
             ..self
