@@ -1,7 +1,7 @@
 use crate::{Error, Ptr, Result, prelude::*};
 use koto_bytecode::CompilerSettings;
 use koto_runtime::{
-    AllocationGuard, ExecutionScope, ModuleImportedCallback, SystemStderr, SystemStdin,
+    AllocationGuard, ExecutionScope, ModuleImportedCallback, StackLimit, SystemStderr, SystemStdin,
     SystemStdout,
 };
 use std::{
@@ -106,6 +106,7 @@ impl Koto {
     /// default settings are appropriate, e.g. `koto.compile("1 + 1")`.
     pub fn compile<'a>(&mut self, args: impl Into<CompileArgs<'a>>) -> Result<Ptr<Chunk>> {
         let args = args.into();
+        let _stack_limit = StackLimit::new(self.runtime.settings().stack_limit);
         self.runtime
             .loader()
             .borrow_mut()
@@ -280,6 +281,22 @@ impl KotoSettings {
         Self {
             vm_settings: KotoVmSettings {
                 allocation_guard: Some(Box::new(guard)),
+                ..self.vm_settings
+            },
+            ..self
+        }
+    }
+
+    /// Helper for conveniently defining how much of the stack can be used by recursion
+    ///
+    /// The limit also applies when scripts are being compiled.
+    ///
+    /// See [KotoVmSettings::stack_limit].
+    #[must_use]
+    pub fn with_stack_limit(self, limit: usize) -> Self {
+        Self {
+            vm_settings: KotoVmSettings {
+                stack_limit: Some(limit),
                 ..self.vm_settings
             },
             ..self

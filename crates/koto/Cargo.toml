@@ -33,6 +33,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 koto_geometry = { path = "../../libs/geometry", default-features = false }
 koto_test_utils = { path = "../test_utils", default-features = false }
+test-case = { workspace = true }
 
 anyhow = { workspace = true }
 criterion = { workspace = true }

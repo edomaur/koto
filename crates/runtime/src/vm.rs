@@ -1,5 +1,5 @@
 use crate::{
-    InstructionFrame, KFunction, Ptr, Result, UnavailableStderr, UnavailableStdin,
+    InstructionFrame, KFunction, Ptr, Result, StackLimit, UnavailableStderr, UnavailableStdin,
     UnavailableStdout,
     core_lib::{CoreLib, io::File, koto::Unimplemented},
     error::{Error, ErrorKind},
@@ -94,7 +94,9 @@ impl VmContext {
     }
 
     fn has_limits(&self) -> bool {
-        self.settings.execution_limit.is_some() || self.settings.interrupt.is_some()
+        self.settings.execution_limit.is_some()
+            || self.settings.interrupt.is_some()
+            || self.settings.stack_limit.is_some()
     }
 
     // Returns an error if the host doesn't allow an allocation of the given size
@@ -214,6 +216,20 @@ pub struct KotoVmSettings {
     /// Default: `None`
     pub allocation_guard: Option<Box<dyn AllocationGuard>>,
 
+    /// An optional limit in bytes for the part of the thread's stack that can be used by recursion
+    ///
+    /// Overflowing the stack aborts the process, and a script can get there by nesting values, or
+    /// function calls that go through native code, like `f = |x| x.each(f).consume()`. Direct calls of
+    /// Koto functions don't use the stack.
+    ///
+    /// If the limit is reached then execution ends with a
+    /// [StackLimitReached](ErrorKind::StackLimitReached) error, which can't be caught by a script.
+    ///
+    /// See [StackLimit] for choosing a limit.
+    ///
+    /// Default: `None`
+    pub stack_limit: Option<usize>,
+
     /// An optional callback that is called whenever a module is imported by the runtime
     ///
     /// This allows you to track the runtime's dependencies, which might be useful if you want to
@@ -248,6 +264,7 @@ impl Default for KotoVmSettings {
             execution_limit: None,
             interrupt: None,
             allocation_guard: None,
+            stack_limit: None,
             module_imported_callback: None,
             stdin: make_ptr!(UnavailableStdin::default()),
             stdout: make_ptr!(UnavailableStdout::default()),
@@ -340,6 +357,11 @@ impl KotoVm {
             instruction_ip: 0,
             execution_state: ExecutionState::Inactive,
         }
+    }
+
+    /// The settings that the runtime was created with
+    pub fn settings(&self) -> &KotoVmSettings {
+        &self.context.settings
     }
 
     /// The loader, responsible for loading and compiling Koto scripts and modules
@@ -581,6 +603,7 @@ impl KotoVm {
 
     /// Returns a displayable string for the given value
     pub fn value_to_string(&mut self, value: &KValue) -> Result<String> {
+        let _stack_limit = StackLimit::new(self.context.settings.stack_limit);
         let mut display_context = DisplayContext::with_vm(self);
         value.display(&mut display_context)?;
         Ok(display_context.result())
@@ -588,6 +611,7 @@ impl KotoVm {
 
     /// Provides the result of running a unary operation on a KValue
     pub fn run_unary_op(&mut self, op: UnaryOp, value: KValue) -> Result<KValue> {
+        let _stack_limit = StackLimit::new(self.context.settings.stack_limit);
         use UnaryOp::*;
 
         let old_frame_count = self.call_stack.len();
@@ -627,6 +651,7 @@ impl KotoVm {
 
     /// Provides the result of running a binary operation on a pair of Values
     pub fn run_binary_op(&mut self, op: BinaryOp, lhs: KValue, rhs: KValue) -> Result<KValue> {
+        let _stack_limit = StackLimit::new(self.context.settings.stack_limit);
         let old_frame_count = self.call_stack.len();
 
         let result_register = self.free_registers(3)?;
@@ -796,14 +821,16 @@ impl KotoVm {
         if !self.context.has_limits() || iter.is_limited() {
             return Ok(iter);
         }
-        Ok(KIterator::new(LimitedIterator {
+        Ok(KIterator::new(LimitedIterator::new(
             iter,
-            context: self.context.clone(),
-            countdown: LimitCountdown::nested(),
-        }))
+            self.context.clone(),
+        )))
     }
 
     fn make_unlimited_iterator(&mut self, value: KValue) -> Result<KIterator> {
+        if StackLimit::is_reached() {
+            return Err(ErrorKind::StackLimitReached.into());
+        }
         use KValue::*;
 
         match value {
@@ -925,6 +952,13 @@ impl KotoVm {
         // Every code path in this function must set the execution state to something other
         // than Active before exiting.
         self.execution_state = ExecutionState::Active;
+
+        if StackLimit::is_reached() {
+            self.execution_state = ExecutionState::Inactive;
+            return self
+                .pop_call_stack_on_error(ErrorKind::StackLimitReached.into(), false)
+                .map(|_| KValue::Null);
+        }
 
         while let Some(instruction) = self.reader.next() {
             if let Some(scope) = &scope
@@ -3305,6 +3339,11 @@ impl KotoVm {
     fn call_callable(&mut self, mut info: CallInfo, callable: KValue) -> Result<()> {
         use KValue::*;
 
+        // The value of an overridden `@call` can have an overridden `@call` itself
+        if StackLimit::is_reached() {
+            return Err(ErrorKind::StackLimitReached.into());
+        }
+
         if let Some(instance) = info.instance {
             // The instance will only match the frame base when the call stack has been set up
             // manually, like in `call_and_run_function`.
@@ -4319,6 +4358,10 @@ impl RecursionLimits {
     // Should be called for each value
     #[inline]
     pub(crate) fn check(&mut self) -> Result<()> {
+        if StackLimit::is_reached() {
+            return Err(ErrorKind::StackLimitReached.into());
+        }
+
         let Some(context) = &self.context else {
             return Ok(());
         };
@@ -4395,6 +4438,7 @@ pub struct ExecutionScope {
     deadline: Option<Instant>,
     // True if the scope was opened while another one was open
     is_nested: bool,
+    _stack_limit: StackLimit,
 }
 
 impl ExecutionScope {
@@ -4412,10 +4456,12 @@ impl ExecutionScope {
             run.open_scopes += 1;
             (run.deadline, is_nested)
         };
+        let _stack_limit = StackLimit::new(context.settings.stack_limit);
         Self {
             context,
             deadline,
             is_nested,
+            _stack_limit,
         }
     }
 }
@@ -4441,7 +4487,19 @@ struct LimitedIterator {
 }
 
 impl LimitedIterator {
+    fn new(iter: KIterator, context: Ptr<VmContext>) -> Self {
+        Self {
+            iter,
+            context,
+            countdown: LimitCountdown::nested(),
+        }
+    }
+
     fn check(&mut self) -> Option<KIteratorOutput> {
+        // Iterators can be nested, and then each of them calls the next one
+        if StackLimit::is_reached() {
+            return Some(KIteratorOutput::Error(ErrorKind::StackLimitReached.into()));
+        }
         if !self.countdown.step() {
             return None;
         }
@@ -4467,11 +4525,10 @@ impl Iterator for LimitedIterator {
 
 impl KotoIterator for LimitedIterator {
     fn make_copy(&self) -> Result<KIterator> {
-        Ok(KIterator::new(Self {
-            iter: self.iter.make_copy()?,
-            context: self.context.clone(),
-            countdown: LimitCountdown::nested(),
-        }))
+        Ok(KIterator::new(Self::new(
+            self.iter.make_copy()?,
+            self.context.clone(),
+        )))
     }
 
     fn is_bidirectional(&self) -> bool {

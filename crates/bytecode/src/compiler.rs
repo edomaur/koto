@@ -3,6 +3,7 @@ use crate::{
     frame::{Arg, AssignedOrReserved, Frame, FrameError},
 };
 use circular_buffer::CircularBuffer;
+use koto_memory::StackLimit;
 use koto_parser::{
     Ast, AstBinaryOp, AstFor, AstIf, AstIndex, AstNode, AstTry, AstUnaryOp, AstVec, ChainNode,
     ConstantIndex, Function, ImportItem, KString, MetaKeyId, Node, Parser, Span, StringContents,
@@ -86,6 +87,9 @@ enum ErrorKind {
     UnexpectedIgnoredValue,
     #[error("expected {expected} patterns in match arm, found {unexpected}")]
     UnexpectedMatchPatternCount { expected: usize, unexpected: usize },
+
+    #[error("the code is nested too deeply")]
+    NestedTooDeeply,
 
     #[error("{0}")]
     Parser(#[from] koto_parser::Error),
@@ -337,6 +341,7 @@ impl Compiler {
         let node = ctx.node_with_span(node_index);
 
         self.push_span(node, ctx.ast);
+        self.check_stack_limit()?;
 
         if !self.frame_stack.is_empty() {
             self.frame_mut().last_node_was_return = matches!(&node.node, Node::Return(_));
@@ -892,6 +897,8 @@ impl Compiler {
     }
 
     fn collect_nested_args(&self, args: &[AstIndex], ast: &Ast) -> Result<Vec<Arg>> {
+        self.check_stack_limit()?;
+
         let mut result = Vec::new();
 
         for arg in args.iter() {
@@ -991,6 +998,8 @@ impl Compiler {
         args: &[AstIndex],
         ctx: CompileNodeContext,
     ) -> Result<()> {
+        self.check_stack_limit()?;
+
         use Op::*;
 
         let mut index_from_end = false;
@@ -1060,6 +1069,8 @@ impl Compiler {
         arg: AstIndex,
         ctx: CompileNodeContext,
     ) -> Result<()> {
+        self.check_stack_limit()?;
+
         // allocate register
         let maybe_id = match ctx.node(arg) {
             Node::Id(id, _) => Some(*id),
@@ -4367,6 +4378,8 @@ impl Compiler {
         nested_patterns: &[AstIndex],
         ctx: CompileNodeContext,
     ) -> Result<()> {
+        self.check_stack_limit()?;
+
         use Op::*;
 
         let value_register = if let Some(pattern_index) = pattern_index {
@@ -4804,6 +4817,15 @@ impl Compiler {
 
     fn stack_count(&self) -> usize {
         self.frame().register_stack_size()
+    }
+
+    // To be called by everything that can be nested to an arbitrary depth
+    fn check_stack_limit(&self) -> Result<()> {
+        if StackLimit::is_reached() {
+            self.error(ErrorKind::NestedTooDeeply)
+        } else {
+            Ok(())
+        }
     }
 
     fn push_register(&mut self) -> Result<u8> {

@@ -88,6 +88,9 @@ The Koto project adheres to
 - `koto_parser::Ast` now exposes top-level assigned IDs and accessed non-locals.
 - `KotoVmSettings::interrupt` and `KotoSettings::with_interrupt` have been added to allow a script to be stopped by setting a flag, e.g. from another thread.
 - `KotoVmSettings::allocation_guard` and `KotoSettings::with_allocation_guard` have been added to allow a host to refuse large allocations, which would otherwise abort the process if they fail.
+- `KotoVmSettings::stack_limit` and `KotoSettings::with_stack_limit` have been added to return an error when values, function calls, or source code are nested so deeply that the stack could overflow, which would abort the process.
+- `StackLimit` has been added for applying the limit to native code, or to several runs.
+- `KotoVm::settings` has been added.
 - `KotoVm::request_memory` has been added to allow native functions to ask the guard.
 - `KotoVm::execution_scope` has been added to allow several calls to share a single execution limit.
 
@@ -179,6 +182,7 @@ The Koto project adheres to
 - Tuples that contain more than 100000 values, or that are nested more than 64 levels deep, can no longer be used as map keys. A small tuple that contains the same tuples many times over could previously take forever to hash.
 - Overridden arithmetic operators and `@next` no longer use up the frame's registers. An overridden operator would previously fail when it was used in a loop more than around 60 times.
 - Functions with around 250 local variables now either run or cause an error, they could previously cause a panic.
+- Getting the type of a map with a long chain of `@base` maps no longer overflows the stack.
 - Freeing deeply nested values no longer overflows the stack, e.g. after `x = [x]` in a loop.
 - The execution limit and interrupts are now also checked while a value is being displayed or deep-copied. A small value that contains the same containers many times over could previously take forever.
 

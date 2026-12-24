@@ -73,6 +73,8 @@ pub enum ExpectedIndentation {
 #[derive(Error, Clone, Debug)]
 #[allow(missing_docs)]
 pub enum SyntaxError {
+    #[error("the code is nested too deeply")]
+    NestedTooDeeply,
     #[error("ascii value out of range, the maximum is \\x7f")]
     AsciiEscapeCodeOutOfRange,
     #[error("expected end of arguments ')'")]

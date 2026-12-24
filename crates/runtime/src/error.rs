@@ -30,6 +30,8 @@ pub enum ErrorKind {
     Interrupted,
     #[error("out of memory (an allocation of {0} bytes was refused)")]
     AllocationRefused(usize),
+    #[error("the stack limit was reached (values or function calls are nested too deeply)")]
+    StackLimitReached,
 
     #[error("iterator output too large to collect into {collection}")]
     IteratorOutOfMemory { collection: &'static str },
@@ -157,14 +159,17 @@ impl Error {
         }
     }
 
-    /// Returns true if the host stopped execution, via the execution limit, an interrupt, or the
-    /// allocation guard
+    /// Returns true if the host stopped execution, via the execution limit, an interrupt, the
+    /// allocation guard, or the stack limit
     ///
     /// These errors can't be caught by a script.
     pub fn is_execution_stopped(&self) -> bool {
         matches!(
             self.error,
-            ErrorKind::Timeout(_) | ErrorKind::Interrupted | ErrorKind::AllocationRefused(_)
+            ErrorKind::Timeout(_)
+                | ErrorKind::Interrupted
+                | ErrorKind::AllocationRefused(_)
+                | ErrorKind::StackLimitReached
         )
     }
 

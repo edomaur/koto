@@ -859,6 +859,7 @@ dependencies = [
  "koto_test_utils",
  "mimalloc",
  "serde",
+ "test-case",
  "thiserror",
 ]
 

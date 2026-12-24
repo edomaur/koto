@@ -9,6 +9,7 @@ use crate::{
 };
 use indexmap::IndexSet;
 use koto_lexer::{LexedToken, Lexer, Span, StringType, Token};
+use koto_memory::StackLimit;
 use std::{
     borrow::Cow,
     iter::Peekable,
@@ -639,6 +640,8 @@ impl<'source> Parser<'source> {
         min_precedence: u8,
         context: &ExpressionContext,
     ) -> Result<Option<AstIndex>> {
+        self.check_stack_limit()?;
+
         let entry_line = self.current_line();
 
         // Look ahead to get the indent of the first token in the expression.
@@ -1413,6 +1416,8 @@ impl<'source> Parser<'source> {
         &mut self,
         function_frame: &mut Frame,
     ) -> Result<Option<AstIndex>> {
+        self.check_stack_limit()?;
+
         let arg_context = &ExpressionContext::inside_braces();
 
         let Some(peek_info) = self.peek_token_with_context(arg_context) else {
@@ -3280,6 +3285,8 @@ impl<'source> Parser<'source> {
     fn parse_match_pattern(&mut self, in_nested_patterns: bool) -> Result<Option<AstIndex>> {
         use Token::*;
 
+        self.check_stack_limit()?;
+
         let pattern_context = ExpressionContext::restricted();
 
         let result = match self.peek_token_with_context(&pattern_context) {
@@ -3867,6 +3874,15 @@ impl<'source> Parser<'source> {
                 _ => self.error(error),
             },
             None => self.error(error),
+        }
+    }
+
+    // To be called by everything that can be nested to an arbitrary depth
+    fn check_stack_limit(&mut self) -> Result<()> {
+        if StackLimit::is_reached() {
+            self.error(SyntaxError::NestedTooDeeply)
+        } else {
+            Ok(())
         }
     }
 

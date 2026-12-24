@@ -1,6 +1,9 @@
 use koto_memory::Ptr;
 
-use crate::{Error, PtrMut, Result, prelude::*, release::release_contents, vm::ReturnOrYield};
+use crate::{
+    Error, ErrorKind, PtrMut, Result, StackLimit, prelude::*, release::release_contents,
+    vm::ReturnOrYield,
+};
 use std::{fmt, ops::DerefMut, result::Result as StdResult};
 
 /// The trait used to implement iterators in Koto
@@ -154,6 +157,10 @@ impl KIterator {
     ///
     /// See [KotoIterator::make_copy]
     pub fn make_copy(&self) -> Result<Self> {
+        // The iterator might contain another one, see [StackLimit]
+        if StackLimit::is_reached() {
+            return Err(ErrorKind::StackLimitReached.into());
+        }
         self.0.borrow().make_copy()
     }
 
@@ -161,7 +168,7 @@ impl KIterator {
     ///
     /// See [KotoIterator::is_bidirectional]
     pub fn is_bidirectional(&self) -> bool {
-        self.0.borrow().is_bidirectional()
+        !StackLimit::is_reached() && self.0.borrow().is_bidirectional()
     }
 
     /// Returns the next item produced by iterating backwards
@@ -193,6 +200,10 @@ impl Iterator for KIterator {
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
+        // The error gets returned when the iterator is used
+        if StackLimit::is_reached() {
+            return (0, None);
+        }
         self.0.borrow().size_hint()
     }
 }

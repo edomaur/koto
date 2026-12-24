@@ -36,7 +36,9 @@ pub use crate::{
     },
 };
 pub use koto_derive as derive;
-pub use koto_memory::{Borrow, BorrowMut, KCell, Ptr, PtrMut, lazy, make_ptr, make_ptr_mut};
+pub use koto_memory::{
+    Borrow, BorrowMut, KCell, Ptr, PtrMut, StackLimit, lazy, make_ptr, make_ptr_mut,
+};
 
 #[doc(hidden)]
 pub mod __private;

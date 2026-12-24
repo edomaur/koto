@@ -230,13 +230,16 @@ impl KMap {
     pub fn meta_type(&self) -> Option<KString> {
         use KValue::*;
 
-        match self.get_meta_value(&MetaKey::Type) {
-            Some(Str(s)) => Some(s),
-            Some(_) => Some("Error: expected string as result of @type".into()),
-            None => match self.get_meta_value(&MetaKey::Base) {
-                Some(Map(base)) => base.meta_type(),
-                _ => None,
-            },
+        let mut map = self.clone();
+        loop {
+            match map.get_meta_value(&MetaKey::Type) {
+                Some(Str(s)) => return Some(s),
+                Some(_) => return Some("Error: expected string as result of @type".into()),
+                None => match map.get_meta_value(&MetaKey::Base) {
+                    Some(Map(base)) => map = base,
+                    _ => return None,
+                },
+            }
         }
     }
 
