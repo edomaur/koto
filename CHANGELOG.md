@@ -144,6 +144,7 @@ The Koto project adheres to
   - `KotoObject::index_mut` has been renamed to `KotoObject::index_assign`.
 - `Koto::set_args` has been replaced by `KotoSettings::with_args`
 - `DefaultStdin`, `DefaultStdout` and `DefaultStderr` have been renamed to `SystemStdin`, `SystemStdout` and `SystemStderr`
+- `From<Ptr<Vec<KValue>>>` has been removed from `KTuple`, `From<Vec<KValue>>` can be used instead.
 - The default io streams of `KotoVmSettings` have been changed to `Unavailable*` io streams
 
 #### Libs
@@ -171,6 +172,7 @@ The Koto project adheres to
 - Making subtubles of subtuples when using a non-zero start index now works as expected.
   - e.g. `(1, 2, 3)[1..][1..]` would previously panic.
 - A number's precision in a formatted string is now limited to 65535, larger values would previously panic.
+- Freeing deeply nested values no longer overflows the stack, e.g. after `x = [x]` in a loop.
 - The execution limit and interrupts are now also checked while a value is being displayed or deep-copied. A small value that contains the same containers many times over could previously take forever.
 
 #### Core Library

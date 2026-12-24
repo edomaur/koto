@@ -1,26 +1,38 @@
-use crate::{Borrow, BorrowMut, PtrMut, Result, prelude::*};
+use crate::{Borrow, BorrowMut, KCell, Ptr, Result, prelude::*, release::release_contents};
 
 /// The underlying `Vec` type used by [KList]
 pub type ValueVec = smallvec::SmallVec<[KValue; 4]>;
 
 /// The List type used by the Koto runtime
 #[derive(Clone, Default)]
-pub struct KList(PtrMut<ValueVec>);
+pub struct KList(Ptr<ListData>);
+
+#[derive(Default)]
+struct ListData(KCell<ValueVec>);
+
+impl Drop for ListData {
+    fn drop(&mut self) {
+        // Nothing else has access to the data now, so this can't fail
+        if let Some(mut data) = self.0.try_borrow_mut() {
+            release_contents(&mut *data, ValueVec::clear);
+        }
+    }
+}
 
 impl KList {
     /// Creates an empty list with the given capacity
     pub fn with_capacity(capacity: usize) -> Self {
-        Self(ValueVec::with_capacity(capacity).into())
+        Self::with_data(ValueVec::with_capacity(capacity))
     }
 
     /// Creates a list containing the provided data
     pub fn with_data(data: ValueVec) -> Self {
-        Self(data.into())
+        Self(ListData(data.into()).into())
     }
 
     /// Creates a list containing the provided slice of [Values](crate::KValue)
     pub fn from_slice(data: &[KValue]) -> Self {
-        Self(data.iter().cloned().collect::<ValueVec>().into())
+        Self::with_data(data.iter().cloned().collect())
     }
 
     /// Returns the number of entries of the list
@@ -35,24 +47,24 @@ impl KList {
 
     /// Returns a reference to the list's entries
     pub fn data(&self) -> Borrow<'_, ValueVec> {
-        self.0.borrow()
+        self.0.0.borrow()
     }
 
     /// Returns a mutable reference to the list's entries
     pub fn data_mut(&self) -> BorrowMut<'_, ValueVec> {
-        self.0.borrow_mut()
+        self.0.0.borrow_mut()
     }
 
     /// Returns true if the lists refer to the same underlying data
     pub fn is_same_instance(&self, other: &Self) -> bool {
-        PtrMut::ptr_eq(&self.0, &other.0)
+        Ptr::ptr_eq(&self.0, &other.0)
     }
 
     /// Renders the list to the provided display context
     pub fn display(&self, ctx: &mut DisplayContext) -> Result<()> {
         ctx.append('[');
 
-        let id = PtrMut::address(&self.0);
+        let id = Ptr::address(&self.0);
         if ctx.is_in_parents(id) {
             ctx.append("...");
         } else {

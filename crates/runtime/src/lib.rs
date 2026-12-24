@@ -5,6 +5,7 @@
 mod display_context;
 mod error;
 mod io;
+mod release;
 mod types;
 mod vm;
 

@@ -1,6 +1,6 @@
 use koto_memory::Ptr;
 
-use crate::{Error, PtrMut, Result, prelude::*, vm::ReturnOrYield};
+use crate::{Error, PtrMut, Result, prelude::*, release::release_contents, vm::ReturnOrYield};
 use std::{fmt, ops::DerefMut, result::Result as StdResult};
 
 /// The trait used to implement iterators in Koto
@@ -75,7 +75,7 @@ pub struct KIterator(PtrMut<dyn KotoIterator>);
 impl KIterator {
     /// Creates a new KIterator from any value that implements [KotoIterator]
     pub fn new(external: impl KotoIterator + 'static) -> Self {
-        Self(make_ptr_mut!(external))
+        Self(make_ptr_mut!(Nested(Some(external))))
     }
 
     /// Creates a new KIterator from any iterator that implements DoubleEndedIterator
@@ -200,6 +200,74 @@ impl Iterator for KIterator {
 impl fmt::Debug for KIterator {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "KIterator")
+    }
+}
+
+// Wraps every iterator, so that iterators can be nested to any depth without overflowing the stack when
+// they get freed
+//
+// Giving KIterator a Drop implementation would be simpler, but it's dropped with every KValue, and that
+// makes the runtime noticeably slower.
+struct Nested<T: KotoIterator + 'static>(
+    // Always `Some`, except while it's being dropped
+    Option<T>,
+);
+
+// The calls that are made for each output are always inlined, otherwise iterating gets slower
+impl<T: KotoIterator> Nested<T> {
+    #[inline(always)]
+    fn get(&self) -> &T {
+        match &self.0 {
+            Some(iter) => iter,
+            None => unreachable!(),
+        }
+    }
+
+    #[inline(always)]
+    fn get_mut(&mut self) -> &mut T {
+        match &mut self.0 {
+            Some(iter) => iter,
+            None => unreachable!(),
+        }
+    }
+}
+
+impl<T: KotoIterator> Drop for Nested<T> {
+    fn drop(&mut self) {
+        release_contents(&mut self.0, |iter| *iter = None);
+    }
+}
+
+impl<T: KotoIterator> KotoIterator for Nested<T> {
+    fn make_copy(&self) -> Result<KIterator> {
+        self.get().make_copy()
+    }
+
+    fn is_bidirectional(&self) -> bool {
+        self.get().is_bidirectional()
+    }
+
+    #[inline(always)]
+    fn next_back(&mut self) -> Option<Output> {
+        self.get_mut().next_back()
+    }
+
+    fn is_limited(&self) -> bool {
+        self.get().is_limited()
+    }
+}
+
+impl<T: KotoIterator> Iterator for Nested<T> {
+    type Item = Output;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.get_mut().next()
+    }
+
+    #[inline(always)]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.get().size_hint()
     }
 }
 

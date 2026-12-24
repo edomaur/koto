@@ -1,4 +1,4 @@
-use crate::{Error, Result, prelude::*};
+use crate::{Error, Result, prelude::*, release::release_contents};
 use indexmap::{Equivalent, IndexMap};
 use koto_parser::MetaKeyId;
 use std::{
@@ -15,6 +15,12 @@ type MetaMapType = IndexMap<MetaKey, KValue, BuildHasherDefault<KotoHasher>>;
 /// [`MetaKeys`](crate::MetaKey).
 #[derive(Clone, Default)]
 pub struct MetaMap(MetaMapType);
+
+impl Drop for MetaMap {
+    fn drop(&mut self) {
+        release_contents(&mut self.0, MetaMapType::clear);
+    }
+}
 
 impl MetaMap {
     /// Extends the MetaMap with clones of another MetaMap's entries

@@ -1,4 +1,4 @@
-use crate::{Borrow, BorrowMut, Error, PtrMut, Result, prelude::*};
+use crate::{Borrow, BorrowMut, Error, PtrMut, Result, prelude::*, release::release_contents};
 use indexmap::{Equivalent, IndexMap};
 use rustc_hash::FxHasher;
 use std::{
@@ -16,6 +16,12 @@ type ValueMapType = IndexMap<ValueKey, KValue, BuildHasherDefault<KotoHasher>>;
 /// See also: [KMap]
 #[derive(Clone, Default)]
 pub struct ValueMap(ValueMapType);
+
+impl Drop for ValueMap {
+    fn drop(&mut self) {
+        release_contents(&mut self.0, ValueMapType::clear);
+    }
+}
 
 impl ValueMap {
     /// Creates a new map with the given capacity
