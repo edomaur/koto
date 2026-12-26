@@ -5,7 +5,10 @@ use std::{
     ops::Deref,
 };
 
-use crate::{Address, ptr_impl::PtrImpl};
+use crate::{
+    Address,
+    ptr_impl::{PtrImpl, WeakImpl},
+};
 
 /// Provides access to a shared value that is initialized on first use
 ///
@@ -88,6 +91,11 @@ impl<T: ?Sized> Ptr<T> {
     /// Returns the address of the allocated memory
     pub fn address(this: &Self) -> Address {
         PtrImpl::as_ptr(&this.0).into()
+    }
+
+    /// Makes a pointer that doesn't keep the value alive
+    pub fn downgrade(this: &Self) -> WeakPtr<T> {
+        WeakPtr(PtrImpl::downgrade(&this.0))
     }
 
     /// Returns the number of references to the allocated memory
@@ -186,5 +194,27 @@ impl<T: ?Sized + Ord> Ord for Ptr<T> {
 impl<T: ?Sized + PartialOrd> PartialOrd for Ptr<T> {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         self.0.partial_cmp(&other.0)
+    }
+}
+
+/// A pointer to a value that doesn't keep the value alive, see [Ptr::downgrade]
+#[derive(Debug)]
+pub struct WeakPtr<T: ?Sized>(WeakImpl<T>);
+
+impl<T: ?Sized> WeakPtr<T> {
+    /// Returns a pointer to the value, or `None` if the value has been dropped
+    pub fn upgrade(&self) -> Option<Ptr<T>> {
+        self.0.upgrade().map(Ptr)
+    }
+
+    /// Returns false if the value has been dropped
+    pub fn is_in_use(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl<T: ?Sized> Clone for WeakPtr<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
     }
 }

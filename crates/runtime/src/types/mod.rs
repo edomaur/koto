@@ -15,6 +15,8 @@ mod value_key;
 
 pub use koto_parser::KString;
 
+pub(crate) use self::{list::ListData, map::MapData};
+
 pub use self::{
     function::{FunctionContext, KFunction},
     iterator::{KIterator, KIteratorOutput, KotoIterator},

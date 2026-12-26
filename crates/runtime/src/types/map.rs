@@ -1,9 +1,16 @@
-use crate::{Borrow, BorrowMut, Error, PtrMut, Result, prelude::*, release::release_contents};
+use crate::{
+    Borrow, BorrowMut, Error, KCell, Ptr, PtrMut, Result,
+    container_tracker::{Container, track},
+    prelude::*,
+    release::release_contents,
+};
 use indexmap::{Equivalent, IndexMap};
 use rustc_hash::FxHasher;
 use std::{
     hash::{BuildHasherDefault, Hash},
+    mem,
     ops::{Deref, DerefMut, RangeBounds},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 /// The hasher used throughout the Koto runtime
@@ -64,10 +71,33 @@ impl FromIterator<(ValueKey, KValue)> for ValueMap {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct MapData {
+    data: KCell<ValueMap>,
+    is_tracked: AtomicBool,
+}
+
+impl MapData {
+    pub(crate) fn take_contents(&self) -> Option<ValueMap> {
+        self.data
+            .try_borrow_mut()
+            .map(|mut data| mem::take(&mut *data))
+    }
+}
+
+impl From<ValueMap> for Ptr<MapData> {
+    fn from(data: ValueMap) -> Self {
+        Ptr::from(MapData {
+            data: data.into(),
+            ..Default::default()
+        })
+    }
+}
+
 /// The core hash map value type used in Koto, containing a [ValueMap] and a [MetaMap]
 #[derive(Clone, Default)]
 pub struct KMap {
-    data: PtrMut<ValueMap>,
+    data: Ptr<MapData>,
     meta: Option<PtrMut<MetaMap>>,
 }
 
@@ -112,12 +142,30 @@ impl KMap {
 
     /// Provides a reference to the data map
     pub fn data(&self) -> Borrow<'_, ValueMap> {
-        self.data.borrow()
+        self.data.data.borrow()
     }
 
     /// Provides a mutable reference to the data map
     pub fn data_mut(&self) -> BorrowMut<'_, ValueMap> {
-        self.data.borrow_mut()
+        self.track();
+        self.data.data.borrow_mut()
+    }
+
+    // Like `data_mut`, for when it's known which value is going to be added
+    pub(crate) fn data_mut_for(&self, value: &KValue) -> BorrowMut<'_, ValueMap> {
+        if value.can_contain_values() {
+            self.track();
+        }
+        self.data.data.borrow_mut()
+    }
+
+    // See [ContainerTracker]
+    fn track(&self) {
+        if !self.data.is_tracked.load(Ordering::Relaxed)
+            && track(|| Container::Map(Ptr::downgrade(&self.data)))
+        {
+            self.data.is_tracked.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Provides a reference to the KMap's meta map
@@ -146,7 +194,7 @@ impl KMap {
     where
         K: Hash + Equivalent<ValueKey> + ?Sized,
     {
-        self.data.borrow().get(key).cloned()
+        self.data().get(key).cloned()
     }
 
     /// Returns a clone of the meta value corresponding to the given key
@@ -158,7 +206,8 @@ impl KMap {
 
     /// Insert an entry into the KMap's data
     pub fn insert(&self, key: impl Into<ValueKey>, value: impl Into<KValue>) {
-        self.data_mut().insert(key.into(), value.into());
+        let value = value.into();
+        self.data_mut_for(&value).insert(key.into(), value);
     }
 
     /// Remove an entry from KMap's data
@@ -223,7 +272,7 @@ impl KMap {
 
     /// Returns true if the provided KMap occupies the same memory address
     pub fn is_same_instance(&self, other: &Self) -> bool {
-        PtrMut::ptr_eq(&self.data, &other.data)
+        Ptr::ptr_eq(&self.data, &other.data)
     }
 
     /// If present, returns the @type meta value as a [KString], recursively going up the @base chain.
@@ -264,7 +313,7 @@ impl KMap {
 
             ctx.append('{');
 
-            let id = PtrMut::address(&self.data);
+            let id = Ptr::address(&self.data);
 
             if ctx.is_in_parents(id) {
                 ctx.append("...");

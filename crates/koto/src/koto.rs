@@ -1,8 +1,8 @@
 use crate::{Error, Ptr, Result, prelude::*};
 use koto_bytecode::CompilerSettings;
 use koto_runtime::{
-    AllocationGuard, ExecutionScope, ModuleImportedCallback, StackLimit, SystemStderr, SystemStdin,
-    SystemStdout,
+    AllocationGuard, ContainerTracker, ExecutionScope, ModuleImportedCallback, StackLimit,
+    SystemStderr, SystemStdin, SystemStdout,
 };
 use std::{
     sync::{Arc, atomic::AtomicBool},
@@ -72,6 +72,11 @@ impl Koto {
     /// Returns a reference to the runtime's prelude
     pub fn prelude(&self) -> &KMap {
         self.runtime.prelude()
+    }
+
+    /// Returns the settings that the runtime was created with
+    pub fn settings(&self) -> &KotoVmSettings {
+        self.runtime.settings()
     }
 
     /// Returns a reference to the runtime's exports
@@ -297,6 +302,20 @@ impl KotoSettings {
         Self {
             vm_settings: KotoVmSettings {
                 stack_limit: Some(limit),
+                ..self.vm_settings
+            },
+            ..self
+        }
+    }
+
+    /// Helper for conveniently providing a tracker for the containers that are left after a script
+    ///
+    /// See [KotoVmSettings::container_tracker].
+    #[must_use]
+    pub fn with_container_tracker(self, tracker: ContainerTracker) -> Self {
+        Self {
+            vm_settings: KotoVmSettings {
+                container_tracker: Some(tracker),
                 ..self.vm_settings
             },
             ..self

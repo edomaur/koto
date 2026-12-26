@@ -91,7 +91,7 @@ pub fn make_module() -> KMap {
                         KIteratorOutput::Value(value) => {
                             ctx.vm
                                 .request_growth::<KValue>(l.len(), l.data().capacity(), 1)?;
-                            l.data_mut().push(value)
+                            l.data_mut_for(&value).push(value)
                         }
                         KIteratorOutput::Error(error) => return Err(error),
                         _ => unreachable!(),
@@ -166,7 +166,7 @@ pub fn make_module() -> KMap {
 
                 ctx.vm
                     .request_growth::<KValue>(l.len(), l.data().capacity(), 1)?;
-                l.data_mut().insert(index, value.clone());
+                l.data_mut_for(value).insert(index, value.clone());
                 Ok(KValue::List(l.clone()))
             }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),
@@ -213,7 +213,7 @@ pub fn make_module() -> KMap {
             (KValue::List(l), [value]) => {
                 ctx.vm
                     .request_growth::<KValue>(l.len(), l.data().capacity(), 1)?;
-                l.data_mut().push(value.clone());
+                l.data_mut_for(value).push(value.clone());
                 Ok(KValue::List(l.clone()))
             }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),

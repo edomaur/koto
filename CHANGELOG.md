@@ -89,6 +89,8 @@ The Koto project adheres to
 - `KotoVmSettings::interrupt` and `KotoSettings::with_interrupt` have been added to allow a script to be stopped by setting a flag, e.g. from another thread.
 - `KotoVmSettings::allocation_guard` and `KotoSettings::with_allocation_guard` have been added to allow a host to refuse large allocations, which would otherwise abort the process if they fail.
 - `KotoVmSettings::stack_limit` and `KotoSettings::with_stack_limit` have been added to return an error when values, function calls, or source code are nested so deeply that the stack could overflow, which would abort the process.
+- `ContainerTracker`, `KotoVmSettings::container_tracker` and `KotoSettings::with_container_tracker` have been added to allow a host to free lists, maps, and functions that refer to themselves, which wouldn't be freed otherwise.
+- `WeakPtr` and `Ptr::downgrade` have been added.
 - `StackLimit` has been added for applying the limit to native code, or to several runs.
 - `KotoVm::settings` has been added.
 - `KotoVm::request_memory` has been added to allow native functions to ask the guard.

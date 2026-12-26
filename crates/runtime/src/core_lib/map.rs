@@ -80,7 +80,8 @@ pub fn make_module() -> KMap {
 
                     ctx.vm
                         .request_growth::<MapEntry>(m.len(), m.data().capacity(), 1)?;
-                    m.data_mut().insert(ValueKey::try_from(key)?, value);
+                    let key = ValueKey::try_from(key)?;
+                    m.data_mut_for(&value).insert(key, value);
                 }
 
                 Ok(KValue::Map(m))

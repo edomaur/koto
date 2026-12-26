@@ -2,6 +2,7 @@
 
 #![warn(missing_docs)]
 
+mod container_tracker;
 mod display_context;
 mod error;
 mod io;
@@ -14,6 +15,7 @@ pub mod prelude;
 mod send_sync;
 
 pub use crate::{
+    container_tracker::ContainerTracker,
     display_context::DisplayContext,
     error::{
         Error, ErrorKind, InstructionFrame, Result, unexpected_args,
@@ -37,7 +39,7 @@ pub use crate::{
 };
 pub use koto_derive as derive;
 pub use koto_memory::{
-    Borrow, BorrowMut, KCell, Ptr, PtrMut, StackLimit, lazy, make_ptr, make_ptr_mut,
+    Borrow, BorrowMut, KCell, Ptr, PtrMut, StackLimit, WeakPtr, lazy, make_ptr, make_ptr_mut,
 };
 
 #[doc(hidden)]

@@ -119,6 +119,15 @@ impl KValue {
         matches!(self, KValue::Function(f) if f.flags.is_generator())
     }
 
+    // Returns true if the value can contain other values, and so could contain itself
+    pub(crate) fn can_contain_values(&self) -> bool {
+        use KValue::*;
+        !matches!(
+            self,
+            Null | Bool(_) | Number(_) | Range(_) | Str(_) | NativeFunction(_)
+        )
+    }
+
     /// Returns true if the value is hashable
     ///
     /// Only hashable values are acceptable as map keys. A tuple is hashable if its values are, and if it's

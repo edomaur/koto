@@ -1,3 +1,4 @@
+use crate::container_tracker::{ContainerTracker, CurrentTracker};
 use crate::{
     InstructionFrame, KFunction, Ptr, Result, StackLimit, UnavailableStderr, UnavailableStdin,
     UnavailableStdout,
@@ -97,6 +98,7 @@ impl VmContext {
         self.settings.execution_limit.is_some()
             || self.settings.interrupt.is_some()
             || self.settings.stack_limit.is_some()
+            || self.settings.container_tracker.is_some()
     }
 
     // Returns an error if the host doesn't allow an allocation of the given size
@@ -230,6 +232,13 @@ pub struct KotoVmSettings {
     /// Default: `None`
     pub stack_limit: Option<usize>,
 
+    /// An optional tracker for the containers that are left after a script has ended
+    ///
+    /// See [ContainerTracker].
+    ///
+    /// Default: `None`
+    pub container_tracker: Option<ContainerTracker>,
+
     /// An optional callback that is called whenever a module is imported by the runtime
     ///
     /// This allows you to track the runtime's dependencies, which might be useful if you want to
@@ -265,6 +274,7 @@ impl Default for KotoVmSettings {
             interrupt: None,
             allocation_guard: None,
             stack_limit: None,
+            container_tracker: None,
             module_imported_callback: None,
             stdin: make_ptr!(UnavailableStdin::default()),
             stdout: make_ptr!(UnavailableStdout::default()),
@@ -1827,7 +1837,9 @@ impl KotoVm {
         match self.get_register_safe(function) {
             Some(KValue::Function(f)) => {
                 if let Some(captures) = f.captures()
-                    && let Some(capture) = captures.data_mut().get_mut(capture_index as usize)
+                    && let Some(capture) = captures
+                        .data_mut_for(self.get_register(value))
+                        .get_mut(capture_index as usize)
                 {
                     *capture = self.clone_register(value);
                 }
@@ -2802,7 +2814,7 @@ impl KotoVm {
 
         match indexable {
             List(list) => {
-                let mut list_data = list.data_mut();
+                let mut list_data = list.data_mut_for(value);
                 let list_len = list_data.len();
                 match index_value {
                     Number(index) => {
@@ -2979,7 +2991,7 @@ impl KotoVm {
             }
             KValue::Map(map) => {
                 let key = ValueKey::try_from(key.clone())?;
-                map.data_mut().insert(key, value.clone());
+                map.data_mut_for(value).insert(key, value.clone());
                 Ok(())
             }
             KValue::Object(o) => match key {
@@ -4507,6 +4519,7 @@ pub struct ExecutionScope {
     // True if the scope was opened while another one was open
     is_nested: bool,
     _stack_limit: StackLimit,
+    _current_tracker: Option<CurrentTracker>,
 }
 
 impl ExecutionScope {
@@ -4525,11 +4538,14 @@ impl ExecutionScope {
             (run.deadline, is_nested)
         };
         let _stack_limit = StackLimit::new(context.settings.stack_limit);
+        let _current_tracker =
+            (!is_nested).then(|| CurrentTracker::new(context.settings.container_tracker.clone()));
         Self {
             context,
             deadline,
             is_nested,
             _stack_limit,
+            _current_tracker,
         }
     }
 }
