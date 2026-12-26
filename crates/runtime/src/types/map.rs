@@ -271,7 +271,15 @@ impl KMap {
             } else {
                 ctx.push_container(id);
 
-                for (i, (key, value)) in self.data().iter().enumerate() {
+                // An overridden `@display` can modify the map, so it can't be borrowed while it's called
+                for i in 0..self.len() {
+                    let entry = self
+                        .data()
+                        .get_index(i)
+                        .map(|(key, value)| (key.clone(), value.clone()));
+                    let Some((key, value)) = entry else {
+                        break;
+                    };
                     if i > 0 {
                         ctx.append(", ");
                     }

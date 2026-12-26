@@ -283,6 +283,15 @@ impl Iterator for InstructionReader {
                     source: byte_c,
                 }
             }
+            Op::CaptureLater => {
+                let [byte_b, byte_c] = get_u8x2!();
+                CaptureLater {
+                    function: byte_a,
+                    target: byte_b,
+                    source: byte_c,
+                }
+            }
+            Op::CaptureAssigned => CaptureAssigned { source: byte_a },
             Op::Negate => Negate {
                 register: byte_a,
                 value: get_u8!(),

@@ -756,6 +756,20 @@ impl Skip {
             remaining: count,
         }
     }
+
+    // Skips the values that haven't been skipped yet, and returns an error if there was one
+    //
+    // `Iterator::nth` would ignore errors, and one of them is that the execution limit was reached.
+    fn skip_remaining(&mut self) -> Option<Output> {
+        for _ in 0..take(&mut self.remaining) {
+            match self.iter.next() {
+                Some(Output::Error(error)) => return Some(Output::Error(error)),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        None
+    }
 }
 
 impl KotoIterator for Skip {
@@ -773,12 +787,7 @@ impl KotoIterator for Skip {
 
     fn next_back(&mut self) -> Option<Output> {
         // Ensure the forward output has been skipped before yielding output from the back
-        if self.remaining > 0 {
-            self.iter.nth(self.remaining - 1);
-            self.remaining = 0;
-        }
-
-        self.iter.next_back()
+        self.skip_remaining().or_else(|| self.iter.next_back())
     }
 }
 
@@ -786,11 +795,7 @@ impl Iterator for Skip {
     type Item = Output;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.remaining > 0 {
-            self.iter.nth(take(&mut self.remaining))
-        } else {
-            self.iter.next()
-        }
+        self.skip_remaining().or_else(|| self.iter.next())
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -843,11 +848,15 @@ impl Iterator for Step {
     type Item = Output;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let result = self.iter.next();
+        let result = self.iter.next()?;
         for _ in 0..self.step - 1 {
-            self.iter.next();
+            match self.iter.next() {
+                Some(Output::Error(error)) => return Some(Output::Error(error)),
+                Some(_) => {}
+                None => break,
+            }
         }
-        result
+        Some(result)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {

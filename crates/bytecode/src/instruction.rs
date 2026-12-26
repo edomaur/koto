@@ -129,6 +129,14 @@ pub enum Instruction {
         target: u8,
         source: u8,
     },
+    CaptureLater {
+        function: u8,
+        target: u8,
+        source: u8,
+    },
+    CaptureAssigned {
+        source: u8,
+    },
     Negate {
         register: u8,
         value: u8,
@@ -692,6 +700,15 @@ impl fmt::Debug for Instruction {
                 f,
                 "Capture         function: {function:<5} target: {target:<7} source: {source}",
             ),
+            CaptureLater {
+                function,
+                target,
+                source,
+            } => write!(
+                f,
+                "CaptureLater    function: {function:<5} target: {target:<7} source: {source}",
+            ),
+            CaptureAssigned { source } => write!(f, "CaptureAssigned source: {source}"),
             Negate { register, value } => {
                 write!(f, "Negate          result: {register:<7} source: {value}")
             }

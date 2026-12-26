@@ -97,16 +97,14 @@ pub fn make_module() -> KMap {
         match ctx.instance_and_args(is_tuple, expected_error)? {
             (KValue::Tuple(t), []) => {
                 ctx.vm.request_elements::<KValue>(t.len())?;
-                let mut result = t.to_vec();
-
-                sort_values(ctx.vm, &mut result)?;
+                let result = sort_values(ctx.vm, t.to_vec())?;
 
                 Ok(KValue::Tuple(result.into()))
             }
             (KValue::Tuple(t), [f]) if f.is_callable() => {
                 let t = t.clone();
-                let sorted = sort_by_key(ctx.vm, &t, f.clone())?;
-                let result: Vec<_> = sorted.into_iter().map(|(_key, value)| value).collect();
+                ctx.vm.request_elements::<KValue>(t.len())?;
+                let result = sort_by_key(ctx.vm, t.to_vec(), f.clone())?;
                 Ok(KValue::Tuple(result.into()))
             }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),

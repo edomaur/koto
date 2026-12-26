@@ -62,13 +62,14 @@ pub fn make_module() -> KMap {
     }
 
     macro_rules! bitwise_fn_positive_arg {
-        ($name:ident, $op:tt) => {
+        ($name:ident, $op:expr) => {
             result.add_fn(stringify!($name), |ctx| {
                 let expected_error = "|Number, Number|";
 
                 match ctx.instance_and_args(is_number, expected_error)? {
                     (Number(a), [Number(b)]) if *b >= 0 => {
-                        Ok((i64::from(a) $op i64::from(b)).into())
+                        let op: fn(i64, i64) -> i64 = $op;
+                        Ok(op(i64::from(a), i64::from(b)).into())
                     }
                     (instance, args) => {
                         unexpected_args_after_instance(expected_error, instance, args)
@@ -185,8 +186,9 @@ pub fn make_module() -> KMap {
     number_f64_fn!(recip);
     number_fn!(round);
 
-    bitwise_fn_positive_arg!(shift_left, <<);
-    bitwise_fn_positive_arg!(shift_right, >>);
+    // Shifting by the number of bits or more leaves nothing but zeros, or the sign
+    bitwise_fn_positive_arg!(shift_left, |a, b| if b < 64 { a << b } else { 0 });
+    bitwise_fn_positive_arg!(shift_right, |a, b| a >> b.min(63));
 
     number_f64_fn!(sin);
     number_f64_fn!(sinh);
@@ -204,6 +206,9 @@ pub fn make_module() -> KMap {
                 } else {
                     KIterator::new(StepToF64Iterator::new(start.into(), end.into(), 1.0))
                 }
+            }
+            (Number(_), [Number(_), Number(step_by)]) if f64::from(step_by) == 0.0 => {
+                return runtime_error!("the step size must not be zero");
             }
             (Number(start), [Number(end), Number(step_by)]) => {
                 if start.is_i64() && step_by.is_i64() {

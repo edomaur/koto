@@ -55,6 +55,11 @@ impl KList {
         self.0.0.borrow_mut()
     }
 
+    // Returns true if nothing else has access to the list's data
+    pub(crate) fn is_only_reference(&self) -> bool {
+        Ptr::ref_count(&self.0) == 1
+    }
+
     /// Returns true if the lists refer to the same underlying data
     pub fn is_same_instance(&self, other: &Self) -> bool {
         Ptr::ptr_eq(&self.0, &other.0)
@@ -70,7 +75,11 @@ impl KList {
         } else {
             ctx.push_container(id);
 
-            for (i, value) in self.data().iter().enumerate() {
+            // An overridden `@display` can modify the list, so it can't be borrowed while it's called
+            for i in 0..self.len() {
+                let Some(value) = self.data().get(i).cloned() else {
+                    break;
+                };
                 if i > 0 {
                     ctx.append(", ");
                 }

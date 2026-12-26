@@ -175,6 +175,13 @@ The Koto project adheres to
 - Making subtubles of subtuples when using a non-zero start index now works as expected.
   - e.g. `(1, 2, 3)[1..][1..]` would previously panic.
 - A number's precision in a formatted string is now limited to 65535, larger values would previously panic.
+- Functions that refer to the container that they're being assigned with now work when there's more than one of them, e.g. `x = {a: || x.b(), b: || y}`. The captured value could previously be missing, or end up in the wrong function.
+- A function that isn't used, e.g. `|a| a` on a line of its own, is no longer executed in place, which would end the script.
+- Lists and maps can now be modified by functions and overridden operators that are called while they're being sorted, transformed, displayed, etc. This would previously panic, as would `x.extend x` and `x.swap x`. Using an iterator in a function that it calls is now an error.
+- Sorting no longer panics when overridden comparisons aren't consistent. Errors now leave the list or map unchanged.
+- Overridden `@call` functions can now be called with unpacked arguments, e.g. `f(args...)`.
+- Errors in calls that get caught no longer cause a panic later on.
+- `m[0] = (key, value)` no longer panics when the map already contains the key.
 - Comparing nested values has been improved:
   - Values that were nested around 90 levels deep would previously cause a panic.
   - The execution limit and interrupts are now checked.
@@ -188,6 +195,8 @@ The Koto project adheres to
 
 #### Core Library
 
+- `iterator.skip` and `iterator.step` now stop at errors and at the end of the input. A large number could previously make them run forever, regardless of the execution limit.
+- Panics have been fixed in `number.shift_left`, `number.shift_right`, `number.step_to`, `range.expanded`, `map.update` with a NaN key, and in `x %= 0`.
 - Range fixes:
   - `range.union` now behaves as expected when creating unions with a mix of inclusive and non-inclusive ranges.
     [#534](https://github.com/koto-lang/koto/issues/534)

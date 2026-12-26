@@ -990,6 +990,11 @@ impl KotoVm {
                             _ => KValue::Str(error.to_string().into()),
                         };
 
+                        // Calls prepare their arguments at the end of the register stack, and a call that
+                        // failed might have left it too short or too long.
+                        self.registers
+                            .resize(self.min_frame_registers, KValue::Null);
+
                         self.set_register(recover_register, catch_value);
                         self.set_ip(ip);
                     }
@@ -1109,6 +1114,12 @@ impl KotoVm {
                 target,
                 source,
             } => self.run_capture_value(function, target, source)?,
+            CaptureLater {
+                function,
+                target,
+                source,
+            } => self.run_capture_later(function, target, source)?,
+            CaptureAssigned { source } => self.run_capture_assigned(source)?,
             Negate { register, value } => self.run_negate(register, value)?,
             Not { register, value } => self.run_not(register, value)?,
             Add { register, lhs, rhs } => self.run_add(register, lhs, rhs)?,
@@ -1813,22 +1824,67 @@ impl KotoVm {
     }
 
     fn run_capture_value(&mut self, function: u8, capture_index: u8, value: u8) -> Result<()> {
-        let Some(function) = self.get_register_safe(function) else {
-            // E.g. `x = (1..10).find |n| n == x`
-            // The function was temporary and has been removed from the value stack,
-            // but the capture of `x` is still attempted. It would be cleaner for the compiler to
-            // detect this case but for now a runtime error will have to do.
-            return runtime_error!("function not found while attempting to capture a value");
-        };
-
-        match function {
-            KValue::Function(f) => {
-                if let Some(captures) = f.captures() {
-                    captures.data_mut()[capture_index as usize] = self.clone_register(value);
+        match self.get_register_safe(function) {
+            Some(KValue::Function(f)) => {
+                if let Some(captures) = f.captures()
+                    && let Some(capture) = captures.data_mut().get_mut(capture_index as usize)
+                {
+                    *capture = self.clone_register(value);
                 }
                 Ok(())
             }
-            unexpected => unexpected_type("Function while capturing value", unexpected),
+            Some(unexpected) => unexpected_type("Function while capturing value", unexpected),
+            None => runtime_error!("function not found while attempting to capture a value"),
+        }
+    }
+
+    fn run_capture_later(&mut self, function: u8, capture_index: u8, value: u8) -> Result<()> {
+        match self.get_register_safe(function) {
+            Some(KValue::Function(f)) => {
+                if let Some(captures) = f.captures().cloned() {
+                    let waiting_captures = &mut self.frame_mut().waiting_captures;
+                    // An assignment might have been abandoned, e.g. because of an error or `continue`
+                    waiting_captures.retain(|waiting| {
+                        waiting.value_register != value || !waiting.captures.is_only_reference()
+                    });
+                    waiting_captures.push(WaitingCapture {
+                        captures,
+                        capture_index,
+                        value_register: value,
+                    });
+                }
+                Ok(())
+            }
+            Some(unexpected) => unexpected_type("Function while capturing value", unexpected),
+            None => runtime_error!("function not found while attempting to capture a value"),
+        }
+    }
+
+    fn run_capture_assigned(&mut self, value_register: u8) -> Result<()> {
+        let value = self.clone_register(value_register);
+        let mut function_is_gone = false;
+
+        self.frame_mut().waiting_captures.retain(|waiting| {
+            if waiting.value_register != value_register {
+                return true;
+            }
+            // E.g. `x = (1..10).find |n| n == x`
+            // The function was temporary, and it has already been called without the captured value.
+            function_is_gone |= waiting.captures.is_only_reference();
+            if let Some(capture) = waiting
+                .captures
+                .data_mut()
+                .get_mut(waiting.capture_index as usize)
+            {
+                *capture = value.clone();
+            }
+            false
+        });
+
+        if function_is_gone {
+            runtime_error!("function not found while attempting to capture a value")
+        } else {
+            Ok(())
         }
     }
 
@@ -2029,11 +2085,6 @@ impl KotoVm {
         let lhs_value = self.get_register(lhs);
         let rhs_value = self.get_register(rhs);
         let result_value = match (lhs_value, rhs_value) {
-            (Number(_), Number(KNumber::I64(b))) if *b == 0 => {
-                // Special case for integer remainder when the divisor is zero,
-                // avoid a panic and return NaN instead.
-                Number(f64::NAN.into())
-            }
             (Number(a), Number(b)) => Number(a % b),
             (Map(m), _) if m.contains_meta_key(&Remainder.into()) => {
                 let lhs_value = lhs_value.clone();
@@ -2793,7 +2844,11 @@ impl KotoVm {
                                 // followed by swap_indices to swap the new entry back into position.
                                 map_data.swap_remove_index(u_index);
                                 map_data.insert(key, new_entry[1].clone());
-                                map_data.swap_indices(u_index, map_len - 1);
+                                // If the key was already in the map then its entry has been updated in
+                                // place, and the map is smaller than before.
+                                if map_data.len() == map_len {
+                                    map_data.swap_indices(u_index, map_len - 1);
+                                }
                                 Ok(())
                             }
                             unexpected => unexpected_type("Tuple with 2 elements", unexpected),
@@ -3381,6 +3436,8 @@ impl KotoVm {
                 self.call_callable(
                     CallInfo {
                         instance: Some(info.frame_base),
+                        // Packed arguments have already been unpacked
+                        packed_arg_count: 0,
                         ..info
                     },
                     f,
@@ -4230,6 +4287,8 @@ struct Frame {
     pub return_value_register: Option<u8>,
     // A stack of catch points for handling errors
     pub catch_stack: Vec<(u8, u32)>, // catch error register, catch ip
+    // Functions that capture a value which hasn't been assigned yet
+    pub waiting_captures: Vec<WaitingCapture>,
     // True if the frame should prevent execution from continuing after the frame is exited.
     // e.g.
     //   - a function is being called externally from the VM
@@ -4237,6 +4296,14 @@ struct Frame {
     //   - an external function is calling back into the VM with a functor
     //   - a module is being imported
     pub execution_barrier: bool,
+}
+
+// See `Op::CaptureLater`
+#[derive(Clone)]
+struct WaitingCapture {
+    captures: KList,
+    capture_index: u8,
+    value_register: u8,
 }
 
 impl Frame {
@@ -4250,6 +4317,7 @@ impl Frame {
             return_value_register: None,
             return_instruction_ip: 0,
             catch_stack: vec![],
+            waiting_captures: vec![],
             execution_barrier: false,
         }
     }

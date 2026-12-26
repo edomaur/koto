@@ -79,6 +79,28 @@ impl<T: ?Sized> KCell<T> {
         BorrowMut(borrow_mut(&self.0))
     }
 
+    /// Mutably borrows the wrapped value, for places where a script can cause it to be borrowed already
+    ///
+    /// # Feature-specific behavior
+    ///
+    /// If the value is currently borrowed then
+    /// - with the "rc" feature, `None` is returned
+    /// - with the "arc" feature, this will block, because another thread might be using the value
+    pub fn borrow_mut_unless_in_use(&self) -> Option<BorrowMut<'_, T>> {
+        cfg_select! {
+            feature = "arc" => Some(self.borrow_mut()),
+            feature = "rc" => self.try_borrow_mut(),
+        }
+    }
+
+    /// Immutable version of [`Self::borrow_mut_unless_in_use`]
+    pub fn borrow_unless_in_use(&self) -> Option<Borrow<'_, T>> {
+        cfg_select! {
+            feature = "arc" => Some(self.borrow()),
+            feature = "rc" => self.try_borrow(),
+        }
+    }
+
     /// Attempts to mutably borrow the wrapped value.
     ///
     /// Returns an error if the value is currently mutably borrowed.

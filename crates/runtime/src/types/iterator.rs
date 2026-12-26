@@ -161,26 +161,38 @@ impl KIterator {
         if StackLimit::is_reached() {
             return Err(ErrorKind::StackLimitReached.into());
         }
-        self.0.borrow().make_copy()
+        match self.0.borrow_unless_in_use() {
+            Some(iter) => iter.make_copy(),
+            None => Err(iterator_in_use()),
+        }
     }
 
     /// Returns true if the iterator supports reversed iteration via `next_back`
     ///
     /// See [KotoIterator::is_bidirectional]
     pub fn is_bidirectional(&self) -> bool {
-        !StackLimit::is_reached() && self.0.borrow().is_bidirectional()
+        !StackLimit::is_reached()
+            && self
+                .0
+                .borrow_unless_in_use()
+                .is_some_and(|iter| iter.is_bidirectional())
     }
 
     /// Returns the next item produced by iterating backwards
     ///
     /// See [KotoIterator::next_back]
     pub fn next_back(&mut self) -> Option<KIteratorOutput> {
-        self.0.borrow_mut().next_back()
+        match self.0.borrow_mut_unless_in_use() {
+            Some(mut iter) => iter.next_back(),
+            None => Some(KIteratorOutput::Error(iterator_in_use())),
+        }
     }
 
     // See [KotoIterator::is_limited]
     pub(crate) fn is_limited(&self) -> bool {
-        self.0.borrow().is_limited()
+        self.0
+            .borrow_unless_in_use()
+            .is_some_and(|iter| iter.is_limited())
     }
 
     /// Mutably borrows the underlying iterator, allowing repeated iterations with a single borrow
@@ -188,7 +200,10 @@ impl KIterator {
         &mut self,
         mut f: impl FnMut(&mut dyn KotoIterator) -> Option<KIteratorOutput>,
     ) -> Option<KIteratorOutput> {
-        f(self.0.borrow_mut().deref_mut())
+        match self.0.borrow_mut_unless_in_use() {
+            Some(mut iter) => f(iter.deref_mut()),
+            None => Some(KIteratorOutput::Error(iterator_in_use())),
+        }
     }
 }
 
@@ -196,7 +211,10 @@ impl Iterator for KIterator {
     type Item = KIteratorOutput;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.0.borrow_mut().next()
+        match self.0.borrow_mut_unless_in_use() {
+            Some(mut iter) => iter.next(),
+            None => Some(KIteratorOutput::Error(iterator_in_use())),
+        }
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -204,8 +222,16 @@ impl Iterator for KIterator {
         if StackLimit::is_reached() {
             return (0, None);
         }
-        self.0.borrow().size_hint()
+        self.0
+            .borrow_unless_in_use()
+            .map_or((0, None), |iter| iter.size_hint())
     }
+}
+
+// An iterator can run a function of the script, which might use the same iterator
+#[cold]
+fn iterator_in_use() -> Error {
+    "the iterator is already in use, it can't be used by a function that it calls".into()
 }
 
 impl fmt::Debug for KIterator {

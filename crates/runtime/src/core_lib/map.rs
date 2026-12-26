@@ -1,8 +1,13 @@
 //! The `map` core library module
+//!
+//! Functions and overridden operators of the script can modify any map, including the one that a function in
+//! this module is working with. So whenever they get called, no map can be borrowed.
 
-use super::{iterator::adaptors, value_sort::compare_values};
-use crate::{Result, prelude::*, vm::MapEntry};
-use std::cmp::Ordering;
+use super::{
+    iterator::adaptors,
+    value_sort::{compare_values, simple_comparison, try_sort_by},
+};
+use crate::{Error, Result, prelude::*, vm::MapEntry};
 
 /// Initializes the `map` core library module
 pub fn make_module() -> KMap {
@@ -39,12 +44,15 @@ pub fn make_module() -> KMap {
             (KValue::Map(m), [KValue::Map(other)]) => {
                 ctx.vm
                     .request_growth::<MapEntry>(m.len(), m.data().capacity(), other.len())?;
-                m.data_mut().extend(
-                    other
-                        .data()
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone())),
-                );
+                // Extending a map with itself makes no difference
+                if !m.is_same_instance(other) {
+                    m.data_mut().extend(
+                        other
+                            .data()
+                            .iter()
+                            .map(|(key, value)| (key.clone(), value.clone())),
+                    );
+                }
                 Ok(KValue::Map(m.clone()))
             }
             (KValue::Map(m), [iterable]) if iterable.is_iterable() => {
@@ -52,36 +60,27 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
 
-                {
-                    let mut map_data = m.data_mut();
-                    let (size_hint, _) = iterator.size_hint();
-                    ctx.vm.request_growth::<MapEntry>(
-                        map_data.len(),
-                        map_data.capacity(),
-                        size_hint,
-                    )?;
-                    map_data.reserve(size_hint);
+                let (size_hint, _) = iterator.size_hint();
+                ctx.vm
+                    .request_growth::<MapEntry>(m.len(), m.data().capacity(), size_hint)?;
+                m.data_mut().reserve(size_hint);
 
-                    for output in iterator {
-                        use KIteratorOutput as Output;
-                        let (key, value) = match output {
-                            Output::ValuePair(key, value) => (key, value),
-                            Output::Value(KValue::Tuple(t)) if t.len() == 2 => {
-                                let key = t[0].clone();
-                                let value = t[1].clone();
-                                (key, value)
-                            }
-                            Output::Value(value) => (value, KValue::Null),
-                            Output::Error(error) => return Err(error),
-                        };
+                for output in iterator {
+                    use KIteratorOutput as Output;
+                    let (key, value) = match output {
+                        Output::ValuePair(key, value) => (key, value),
+                        Output::Value(KValue::Tuple(t)) if t.len() == 2 => {
+                            let key = t[0].clone();
+                            let value = t[1].clone();
+                            (key, value)
+                        }
+                        Output::Value(value) => (value, KValue::Null),
+                        Output::Error(error) => return Err(error),
+                    };
 
-                        ctx.vm.request_growth::<MapEntry>(
-                            map_data.len(),
-                            map_data.capacity(),
-                            1,
-                        )?;
-                        map_data.insert(ValueKey::try_from(key.clone())?, value);
-                    }
+                    ctx.vm
+                        .request_growth::<MapEntry>(m.len(), m.data().capacity(), 1)?;
+                    m.data_mut().insert(ValueKey::try_from(key)?, value);
                 }
 
                 Ok(KValue::Map(m))
@@ -222,86 +221,49 @@ pub fn make_module() -> KMap {
 
         match map_instance_and_args(ctx, expected_error)? {
             (KValue::Map(m), []) => {
-                let mut error = None;
-                m.data_mut().sort_by(|key_a, _, key_b, _| {
-                    if error.is_some() {
-                        return Ordering::Equal;
-                    }
+                ctx.vm.request_elements::<MapEntry>(m.len())?;
+                let mut entries = entries(m);
+                let simple_comparison =
+                    simple_comparison(entries.iter().map(|(key, _)| key.value()));
 
-                    match key_a.partial_cmp(key_b) {
-                        Some(ordering) => ordering,
-                        None => {
-                            // This should never happen, ValueKeys can only be made with sortable values
-                            error = Some(runtime_error!("invalid map key encountered"));
-                            Ordering::Equal
-                        }
-                    }
-                });
-
-                if let Some(error) = error {
-                    error
+                let sorted = if let Some(compare) = simple_comparison {
+                    entries.sort_by(|(a, _), (b, _)| compare(a.value(), b.value()));
+                    entries
                 } else {
-                    Ok(KValue::Map(m.clone()))
-                }
+                    try_sort_by(entries, |(a, _), (b, _)| {
+                        a.partial_cmp(b).ok_or_else(|| {
+                            Error::from("the map contains a key that can't be compared")
+                        })
+                    })?
+                };
+
+                *m.data_mut() = sorted.into_iter().collect();
+                Ok(KValue::Map(m.clone()))
             }
             (KValue::Map(m), [f]) if f.is_callable() => {
                 let m = m.clone();
                 let f = f.clone();
-                let mut error = None;
 
-                let get_sort_key = |vm: &mut KotoVm,
-                                    cache: &mut ValueMap,
-                                    key: &ValueKey,
-                                    value: &KValue|
-                 -> Result<KValue> {
-                    let value =
-                        vm.call_function(f.clone(), &[key.value().clone(), value.clone()])?;
-                    cache.insert(key.clone(), value.clone());
-                    Ok(value)
+                ctx.vm.request_elements::<(KValue, MapEntry)>(m.len())?;
+                let mut keyed_entries = entries(&m)
+                    .into_iter()
+                    .map(|(key, value)| {
+                        ctx.vm
+                            .call_function(f.clone(), &[key.value().clone(), value.clone()])
+                            .map(|sort_key| (sort_key, (key, value)))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let simple_comparison = simple_comparison(keyed_entries.iter().map(|(key, _)| key));
+
+                let sorted = if let Some(compare) = simple_comparison {
+                    keyed_entries.sort_by(|(a, _), (b, _)| compare(a, b));
+                    keyed_entries
+                } else {
+                    try_sort_by(keyed_entries, |(a, _), (b, _)| compare_values(ctx.vm, a, b))?
                 };
 
-                ctx.vm.request_elements::<MapEntry>(m.len())?;
-                let mut cache = ValueMap::with_capacity(m.len());
-                m.data_mut().sort_by(|key_a, value_a, key_b, value_b| {
-                    if error.is_some() {
-                        return Ordering::Equal;
-                    }
-
-                    let value_a = match cache.get(key_a) {
-                        Some(value) => value.clone(),
-                        None => match get_sort_key(ctx.vm, &mut cache, key_a, value_a) {
-                            Ok(val) => val,
-                            Err(e) => {
-                                error.get_or_insert(Err(e));
-                                KValue::Null
-                            }
-                        },
-                    };
-                    let value_b = match cache.get(key_b) {
-                        Some(value) => value.clone(),
-                        None => match get_sort_key(ctx.vm, &mut cache, key_b, value_b) {
-                            Ok(val) => val,
-                            Err(e) => {
-                                error.get_or_insert(Err(e));
-                                KValue::Null
-                            }
-                        },
-                    };
-
-                    match compare_values(ctx.vm, &value_a, &value_b) {
-                        Ok(ordering) => ordering,
-                        Err(e) => {
-                            error.get_or_insert(Err(e));
-                            Ordering::Equal
-                        }
-                    }
-                });
-
-                if let Some(error) = error {
-                    error
-                } else {
-                    Ok(KValue::Map(m))
-                }
+                *m.data_mut() = sorted.into_iter().map(|(_, entry)| entry).collect();
+                Ok(KValue::Map(m))
             }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),
         }
@@ -357,6 +319,13 @@ pub fn make_module() -> KMap {
     result
 }
 
+fn entries(map: &KMap) -> Vec<(ValueKey, KValue)> {
+    map.data()
+        .iter()
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
+
 fn do_map_update(
     map: KMap,
     key: ValueKey,
@@ -364,10 +333,14 @@ fn do_map_update(
     f: KValue,
     vm: &mut KotoVm,
 ) -> Result<KValue> {
-    if !map.data().contains_key(&key) {
-        map.data_mut().insert(key.clone(), default);
-    }
-    let value = map.get(&key).unwrap();
+    let value = match map.get(&key) {
+        Some(value) => value,
+        None => {
+            // The value can't be read back from the map, because NaN isn't equal to itself
+            map.data_mut().insert(key.clone(), default.clone());
+            default
+        }
+    };
     match vm.call_function(f, value) {
         Ok(new_value) => {
             map.data_mut().insert(key, new_value.clone());

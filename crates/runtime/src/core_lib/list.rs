@@ -1,4 +1,7 @@
 //! The `list` core library module
+//!
+//! Functions and overridden operators of the script can modify any list, including the one that a function
+//! in this module is working with. So whenever they get called, no list can be borrowed.
 
 use super::{
     iterator::collect_pair,
@@ -30,10 +33,13 @@ pub fn make_module() -> KMap {
             (KValue::List(l), [value]) => {
                 let l = l.clone();
                 let value = value.clone();
-                for candidate in l.data().iter() {
+                for i in 0..l.len() {
+                    let Some(candidate) = l.data().get(i).cloned() else {
+                        break;
+                    };
                     match ctx
                         .vm
-                        .run_binary_op(BinaryOp::Equal, value.clone(), candidate.clone())
+                        .run_binary_op(BinaryOp::Equal, value.clone(), candidate)
                     {
                         Ok(KValue::Bool(false)) => {}
                         Ok(KValue::Bool(true)) => return Ok(true.into()),
@@ -59,7 +65,9 @@ pub fn make_module() -> KMap {
             (KValue::List(l), [KValue::List(other)]) => {
                 ctx.vm
                     .request_growth::<KValue>(l.len(), l.data().capacity(), other.len())?;
-                l.data_mut().extend(other.data().iter().cloned());
+                // The lists might be the same one
+                let other = other.data().clone();
+                l.data_mut().extend(other);
                 Ok(KValue::List(l.clone()))
             }
             (KValue::List(l), [KValue::Tuple(other)]) => {
@@ -73,29 +81,20 @@ pub fn make_module() -> KMap {
                 let iterable = iterable.clone();
                 let iterator = ctx.vm.make_iterator(iterable)?;
 
-                {
-                    let mut list_data = l.data_mut();
-                    let (size_hint, _) = iterator.size_hint();
-                    ctx.vm.request_growth::<KValue>(
-                        list_data.len(),
-                        list_data.capacity(),
-                        size_hint,
-                    )?;
-                    list_data.reserve(size_hint);
+                let (size_hint, _) = iterator.size_hint();
+                ctx.vm
+                    .request_growth::<KValue>(l.len(), l.data().capacity(), size_hint)?;
+                l.data_mut().reserve(size_hint);
 
-                    for value in iterator.map(collect_pair) {
-                        match value {
-                            KIteratorOutput::Value(value) => {
-                                ctx.vm.request_growth::<KValue>(
-                                    list_data.len(),
-                                    list_data.capacity(),
-                                    1,
-                                )?;
-                                list_data.push(value)
-                            }
-                            KIteratorOutput::Error(error) => return Err(error),
-                            _ => unreachable!(),
+                for value in iterator.map(collect_pair) {
+                    match value {
+                        KIteratorOutput::Value(value) => {
+                            ctx.vm
+                                .request_growth::<KValue>(l.len(), l.data().capacity(), 1)?;
+                            l.data_mut().push(value)
                         }
+                        KIteratorOutput::Error(error) => return Err(error),
+                        _ => unreachable!(),
                     }
                 }
 
@@ -310,11 +309,13 @@ pub fn make_module() -> KMap {
 
                     let mut write_index = 0;
                     for read_index in 0..l.len() {
-                        let value = l.data()[read_index].clone();
+                        let Some(value) = l.data().get(read_index).cloned() else {
+                            break;
+                        };
                         match ctx.vm.call_function(f.clone(), value.clone()) {
                             Ok(KValue::Bool(result)) => {
-                                if result {
-                                    l.data_mut()[write_index] = value;
+                                if result && let Some(kept) = l.data_mut().get_mut(write_index) {
+                                    *kept = value;
                                     write_index += 1;
                                 }
                             }
@@ -327,40 +328,38 @@ pub fn make_module() -> KMap {
                             Err(error) => return Err(error),
                         }
                     }
-                    l.data_mut().resize(write_index, KValue::Null);
+                    l.data_mut().truncate(write_index);
                     l
                 }
                 (KValue::List(l), [value]) => {
                     let l = l.clone();
                     let value = value.clone();
 
-                    let mut error = None;
-                    l.data_mut().retain(|x| {
-                        if error.is_some() {
-                            return true;
-                        }
+                    let mut write_index = 0;
+                    for read_index in 0..l.len() {
+                        let Some(x) = l.data().get(read_index).cloned() else {
+                            break;
+                        };
                         match ctx
                             .vm
-                            .run_binary_op(BinaryOp::Equal, x.clone(), value.clone())
+                            .run_binary_op(BinaryOp::Equal, x.clone(), value.clone())?
                         {
-                            Ok(KValue::Bool(true)) => true,
-                            Ok(KValue::Bool(false)) => false,
-                            Ok(unexpected) => {
-                                error = Some(unexpected_type(
+                            KValue::Bool(true) => {
+                                if let Some(kept) = l.data_mut().get_mut(write_index) {
+                                    *kept = x;
+                                    write_index += 1;
+                                }
+                            }
+                            KValue::Bool(false) => {}
+                            unexpected => {
+                                return unexpected_type(
                                     "a Bool from the equality comparison",
                                     &unexpected,
-                                ));
-                                true
-                            }
-                            Err(e) => {
-                                error = Some(Err(e));
-                                true
+                                );
                             }
                         }
-                    });
-                    if let Some(error) = error {
-                        return error;
                     }
+                    l.data_mut().truncate(write_index);
                     l
                 }
                 (instance, args) => {
@@ -390,18 +389,19 @@ pub fn make_module() -> KMap {
         match ctx.instance_and_args(is_list, expected_error)? {
             (KValue::List(l), []) => {
                 let l = l.clone();
-                let mut data = l.data_mut();
-                sort_values(ctx.vm, &mut data)?;
-                Ok(KValue::List(l.clone()))
+                ctx.vm.request_elements::<KValue>(l.len())?;
+                let values = l.data().to_vec();
+                let sorted = sort_values(ctx.vm, values)?;
+                *l.data_mut() = sorted.into();
+                Ok(KValue::List(l))
             }
             (KValue::List(l), [f]) if f.is_callable() => {
                 let l = l.clone();
 
-                let sorted = sort_by_key(ctx.vm, l.data().as_ref(), f.clone())?;
-
-                for (target_value, (_key, source_value)) in l.data_mut().iter_mut().zip(sorted) {
-                    *target_value = source_value;
-                }
+                ctx.vm.request_elements::<KValue>(l.len())?;
+                let values = l.data().to_vec();
+                let sorted = sort_by_key(ctx.vm, values, f.clone())?;
+                *l.data_mut() = sorted.into();
 
                 Ok(KValue::List(l))
             }
@@ -414,7 +414,9 @@ pub fn make_module() -> KMap {
 
         match ctx.instance_and_args(is_list, expected_error)? {
             (KValue::List(a), [KValue::List(b)]) => {
-                std::mem::swap(a.data_mut().deref_mut(), b.data_mut().deref_mut());
+                if !a.is_same_instance(b) {
+                    std::mem::swap(a.data_mut().deref_mut(), b.data_mut().deref_mut());
+                }
                 Ok(KValue::Null)
             }
             (instance, args) => unexpected_args_after_instance(expected_error, instance, args),
@@ -441,10 +443,13 @@ pub fn make_module() -> KMap {
                 let l = l.clone();
                 let f = f.clone();
 
-                for value in l.data_mut().iter_mut() {
-                    *value = match ctx.vm.call_function(f.clone(), value.clone()) {
-                        Ok(result) => result,
-                        Err(error) => return Err(error),
+                for i in 0..l.len() {
+                    let Some(value) = l.data().get(i).cloned() else {
+                        break;
+                    };
+                    let result = ctx.vm.call_function(f.clone(), value)?;
+                    if let Some(value) = l.data_mut().get_mut(i) {
+                        *value = result;
                     }
                 }
 

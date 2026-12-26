@@ -613,8 +613,20 @@ pub enum Op {
     TryAccessString,
 
     // Unused opcodes, allowing for a direct transmutation from a byte to an Op.
-    Unused95,
-    Unused96,
+    /// Captures a value for a Function that will be assigned later to a local register
+    ///
+    /// The function is part of the expression that's assigned, so the value isn't available yet.
+    /// `CaptureAssigned` follows after the assignment. The function might not be in its register anymore at
+    /// that point, so it's remembered by the frame.
+    ///
+    /// `[*function, capture index, *value]`
+    CaptureLater,
+
+    /// Provides an assigned value to the Functions that are waiting for it, see `CaptureLater`
+    ///
+    /// `[*value]`
+    CaptureAssigned,
+
     Unused97,
     Unused98,
     Unused99,

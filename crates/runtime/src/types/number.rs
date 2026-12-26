@@ -351,7 +351,7 @@ number_traits_int!(
 );
 
 macro_rules! number_op {
-    ($trait:ident, $fn:ident, $f64_op:tt, $i64_op:ident) => {
+    ($trait:ident, $fn:ident, $f64_op:tt, |$a:ident, $b:ident| $i64_op:expr) => {
         impl ops::$trait for KNumber {
             type Output = KNumber;
 
@@ -362,7 +362,7 @@ macro_rules! number_op {
                     (F64(a), F64(b)) => F64(a $f64_op b),
                     (F64(a), I64(b)) => F64(a $f64_op b as f64),
                     (I64(a), F64(b)) => F64(a as f64 $f64_op b),
-                    (I64(a), I64(b)) => I64(a.$i64_op(b)),
+                    (I64($a), I64($b)) => $i64_op,
                 }
             }
         }
@@ -377,17 +377,22 @@ macro_rules! number_op {
                     (F64(a), F64(b)) => F64(a $f64_op b),
                     (F64(a), I64(b)) => F64(a $f64_op b as f64),
                     (I64(a), F64(b)) => F64(a as f64 $f64_op b),
-                    (I64(a), I64(b)) => I64(a.$i64_op(b)),
+                    (I64($a), I64($b)) => $i64_op,
                 }
             }
         }
     };
 }
 
-number_op!(Add, add, +, wrapping_add);
-number_op!(Sub, sub, -, wrapping_sub);
-number_op!(Mul, mul, *, wrapping_mul);
-number_op!(Rem, rem, %, wrapping_rem);
+number_op!(Add, add, +, |a, b| I64(a.wrapping_add(b)));
+number_op!(Sub, sub, -, |a, b| I64(a.wrapping_sub(b)));
+number_op!(Mul, mul, *, |a, b| I64(a.wrapping_mul(b)));
+number_op!(Rem, rem, %, |a, b| if b == 0 {
+    // An integer remainder isn't defined for zero, and would cause a panic
+    F64(f64::NAN)
+} else {
+    I64(a.wrapping_rem(b))
+});
 
 impl ops::Div for KNumber {
     type Output = KNumber;
